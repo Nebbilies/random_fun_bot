@@ -22,6 +22,7 @@ _Avoid_: Global collection, inventory
 
 **Kaimetsu**:
 A consumable item whose confirmed use randomly divorces half of each player's non-soulbound harem in its server, including the user's own, with each half rounded down.
+Kaimetsu bypasses all other item effects. Aegis of Fidelity still protects characters through soulbind.
 _Avoid_: Vault trap, global divorce
 
 **Marry**:

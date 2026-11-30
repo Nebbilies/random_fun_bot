@@ -63,6 +63,14 @@ export function readRollSession(db, rollId) {
     .get(rollId);
 }
 
+export function readOrdinaryRoller(db, rollId) {
+  return (
+    db
+      .prepare("SELECT roller_id FROM roll_delivery WHERE roll_id=?")
+      .get(rollId)?.roller_id ?? null
+  );
+}
+
 export function failActiveRoll(db, rollId, now) {
   return (
     db

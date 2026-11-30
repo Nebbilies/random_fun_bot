@@ -77,6 +77,7 @@ function render() {
       input.dataset.key = field.key;
       if (field.type === 'boolean') { input.type = 'checkbox'; input.checked = value; }
       else if (structured) { input.value = pretty(value); input.spellcheck = false; input.required = true; }
+      else if (field.type === 'string') { input.type = 'text'; input.value = value; input.inputMode = 'numeric'; }
       else {
         input.type = 'number'; input.required = true;
         const scale = probability(field) ? 100 : 1;
@@ -85,7 +86,7 @@ function render() {
         if (field.max !== undefined) input.max = field.max * scale;
         input.step = field.type === 'integer' ? '1' : 'any';
       }
-      input.disabled = Boolean(view.guildId && !field.guild);
+      input.disabled = Boolean(view.guildId ? !field.guild : field.guildOnly);
       input.addEventListener('input', () => { dirty = true; input.setCustomValidity(''); input.removeAttribute('aria-invalid'); });
       const meta = node('p', undefined, 'config-meta');
       meta.id = `${input.id}-hint`;
@@ -116,7 +117,7 @@ function render() {
         if (input.disabled) continue;
         let value;
         try {
-          value = field.type === 'boolean' ? input.checked : field.type === 'array' ? JSON.parse(input.value) : Number(input.value) / (probability(field) ? 100 : 1);
+          value = field.type === 'boolean' ? input.checked : field.type === 'array' ? JSON.parse(input.value) : field.type === 'string' ? input.value.trim() : Number(input.value) / (probability(field) ? 100 : 1);
           if (field.type === 'array' && (!Array.isArray(value) || value.length > field.maxLength)) throw new Error(`Expected an array with at most ${field.maxLength} entries.`);
         } catch (error) {
           input.setCustomValidity(`Invalid JSON for ${title(key)}. ${error.message}`); input.setAttribute('aria-invalid', 'true'); input.reportValidity(); input.focus(); return;

@@ -1,3 +1,14 @@
+import {
+  applyOwnershipLoss,
+  interceptWithSwitch,
+  retaliateOwnershipItem,
+  takeWeddingCrasher,
+} from "../../lib/ownershipItemEffects.js";
+import {
+  enqueueOwnershipAnnouncement,
+  retaliationReveal,
+} from "../../lib/ownershipAnnouncements.js";
+import { escapeMarkdown } from "discord.js";
 import { transaction } from "../../lib/catalogDb.js";
 import { getGameConfig } from "../../lib/gameConfig.js";
 import { withOwnershipOperationClock } from "../../lib/characterOwnershipHistory.js";
@@ -31,6 +42,7 @@ import {
   buffRules,
 } from "./rollAllowanceService.js";
 import { recordClaimUsage } from "./rollAllowanceRepository.js";
+import { hasRollDelivery } from "./rollDeliveryCapture.js";
 import { findWishMatchers } from "../../lib/characterWishlist.js";
 import {
   advanceWeeklyContest,
@@ -55,6 +67,7 @@ import {
   closeCharacterRolls,
   initializeDoubleDateClaims,
   insertClaimNotice,
+  readOrdinaryRoller,
 } from "./rollLifecycleRepository.js";
 
 const REPORT_LIFETIME = 3_600_000;
@@ -226,6 +239,7 @@ export function claimRollInTransaction(
     userId,
     now = Date.now(),
     random = Math.random,
+    isMember = undefined,
   },
 ) {
   if (![guildId, channelId, messageId, userId].every(validId) || !validNow(now))
@@ -324,6 +338,9 @@ export function claimRollInTransaction(
         finishMystery(db, roll.mysterySessionId, "unavailable", now);
       return { status: "closed" };
     }
+    const terms = JSON.parse(roll.rulesJson ?? "{}");
+    const receipt = terms.weddingCrasher?.[userId];
+    if (receipt) return { ...receipt, replayed: true };
     const period = claimPeriod(db, guildId, now);
     const claimBuffs = getActiveBuffs(db, guildId, userId, now);
     const crownBuff = claimBuffs.find(
@@ -342,6 +359,115 @@ export function claimRollInTransaction(
       normalSelected &&
       Boolean(ringBuff) &&
       claimCooldownEnd(db, guildId, userId, now, false) !== null;
+    const spendClaim = (weeklyReset) => {
+      if (doubleDateBuff) {
+        // Pre-hotfix timed buffs had no counter. Give a retained legacy buff its
+        // bounded entitlement on the first successful claim, never on inspection.
+        if (doubleDateBuff.remaining_rolls === null) {
+          initializeDoubleDateClaims(
+            db,
+            doubleDateBuff.id,
+            buffRules(doubleDateBuff).freeClaims ?? 2,
+          );
+        }
+        consumeBuffRoll(db, doubleDateBuff.id);
+      } else if (normalSelected) {
+        recordClaimUsage(db, guildId, userId, period, now);
+        if (
+          weeklyReset &&
+          tryWeeklyClaimReset(db, guildId, userId, period, now, random)
+        ) {
+          db.prepare(
+            "DELETE FROM claim_allowances WHERE guild_id=? AND user_id=? AND period=?",
+          ).run(guildId, userId, period);
+          db.prepare(
+            "DELETE FROM claim_events WHERE guild_id=? AND user_id=?",
+          ).run(guildId, userId);
+        }
+        // The ring only pays for a claim it actually shortened.
+        if (ringNeeded) consumeBuffRoll(db, ringBuff.id);
+      } else if (crownBuff) {
+        consumeBuffRoll(db, crownBuff.id);
+      } else if (tokenBuff) {
+        consumeBuffRoll(db, tokenBuff.id);
+      }
+    };
+    const ordinary =
+      !roll.mysterySessionId && !roll.escapeMarriageId && !terms.ownAppearance;
+    const rollerId = ordinary
+      ? (terms.ordinaryRollerId ??
+        (hasRollDelivery(db) ? readOrdinaryRoller(db, roll.id) : null))
+      : null;
+    if (
+      rollerId &&
+      rollerId !== userId &&
+      takeWeddingCrasher(db, guildId, rollerId, now)
+    ) {
+      spendClaim(false);
+      const retaliation = retaliateOwnershipItem(
+        db,
+        {
+          guildId,
+          channelId,
+          attackerId: userId,
+          sourceKey: `wedding:${roll.id}:${userId}`,
+          now,
+          random,
+          isMember,
+        },
+        rollerId,
+      );
+      const outcome = {
+        status: "wedding_crashed",
+        rollId: roll.id,
+        retaliation,
+        announcementId: enqueueOwnershipAnnouncement(
+          db,
+          `wedding:${roll.id}:${userId}`,
+          { guildId, channelId, sourceKey: roll.id, actorId: userId, now },
+          [
+            {
+              title: "Wedding Crasher struck!",
+              message: `<@${userId}>'s claim was spent. **${escapeMarkdown(roll.characterName ?? "The character")}** is still available. The reception isn't over yet…`,
+            },
+            retaliationReveal(retaliation),
+          ],
+        ),
+      };
+      terms.weddingCrasher = { ...terms.weddingCrasher, [userId]: outcome };
+      db.prepare("UPDATE character_rolls SET rules_json=? WHERE id=?").run(
+        JSON.stringify(terms),
+        roll.id,
+      );
+      return outcome;
+    }
+    const forcedAttack =
+      roll.escapeMarriageId && terms.forcedEscapeAttackerId
+        ? {
+            guildId,
+            channelId,
+            attackerId: terms.forcedEscapeAttackerId,
+            attackName: "Siren's Call",
+            sourceKey: `escape:${roll.id}`,
+            now,
+            random,
+            isMember,
+          }
+        : null;
+    if (forcedAttack) {
+      const retaliation = interceptWithSwitch(
+        db,
+        forcedAttack,
+        roll.escapeOwnerId,
+      );
+      if (retaliation) {
+        closeEscape(db, roll, "canceled", now);
+        return {
+          status: "escape_blocked",
+          announcementId: retaliation.announcementId,
+        };
+      }
+    }
     const claimConserved =
       hasAffection(db) &&
       resolveAffectionDecisionInTransaction(db, {
@@ -354,21 +480,41 @@ export function claimRollInTransaction(
         now,
         random,
       }).triggered;
-    if (
-      roll.escapeMarriageId &&
-      !withOwnershipOperationClock(db, now, () =>
-        divorceCharacter(
-          db,
-          guildId,
-          roll.characterId,
-          roll.escapeOwnerId,
-          roll.escapeMarriageId,
-          now,
-        ),
+    let inheritedEscape = null;
+    if (forcedAttack) {
+      inheritedEscape = applyOwnershipLoss(
+        db,
+        {
+          ...forcedAttack,
+          onlyIfInherited: true,
+        },
+        {
+          characterId: roll.characterId,
+          marriageId: roll.escapeMarriageId,
+          ownerId: roll.escapeOwnerId,
+        },
+        userId,
+      );
+    }
+    let result;
+    if (inheritedEscape) result = { status: "married" };
+    else {
+      if (
+        roll.escapeMarriageId &&
+        !withOwnershipOperationClock(db, now, () =>
+          divorceCharacter(
+            db,
+            guildId,
+            roll.characterId,
+            roll.escapeOwnerId,
+            roll.escapeMarriageId,
+            now,
+          ),
+        )
       )
-    )
-      throw new Error("Escape marriage changed during transfer");
-    const result = marryCharacter(db, guildId, roll.characterId, userId);
+        throw new Error("Escape marriage changed during transfer");
+      result = marryCharacter(db, guildId, roll.characterId, userId);
+    }
     if (result.status !== "married") {
       if (roll.escapeMarriageId)
         throw new Error("Escape marriage transfer failed");
@@ -385,44 +531,22 @@ export function claimRollInTransaction(
     scoreWeeklyGain(
       db,
       guildId,
-      userId,
+      inheritedEscape?.recipientId ?? userId,
       roll.characterId,
       `roll:${roll.id}`,
       now,
     );
     if (roll.escapeMarriageId)
       scoreWeeklyLoss(db, guildId, userId, `escape:${roll.id}`, now);
-    if (claimConserved) {
-      // Preserve exactly the planned resource, including an enabling Ring use.
-    } else if (doubleDateBuff) {
-      // Pre-hotfix timed buffs had no counter. Give a retained legacy buff its
-      // bounded entitlement on the first successful claim, never on inspection.
-      if (doubleDateBuff.remaining_rolls === null) {
-        initializeDoubleDateClaims(
-          db,
-          doubleDateBuff.id,
-          buffRules(doubleDateBuff).freeClaims ?? 2,
-        );
-      }
-      consumeBuffRoll(db, doubleDateBuff.id);
-    } else if (normalSelected) {
-      recordClaimUsage(db, guildId, userId, period, now);
-      if (tryWeeklyClaimReset(db, guildId, userId, period, now, random)) {
-        db.prepare(
-          "DELETE FROM claim_allowances WHERE guild_id=? AND user_id=? AND period=?",
-        ).run(guildId, userId, period);
-        db.prepare(
-          "DELETE FROM claim_events WHERE guild_id=? AND user_id=?",
-        ).run(guildId, userId);
-      }
-      // The ring only pays for a claim it actually shortened.
-      if (ringNeeded) consumeBuffRoll(db, ringBuff.id);
-    } else if (crownBuff) {
-      consumeBuffRoll(db, crownBuff.id);
-    } else if (tokenBuff) {
-      consumeBuffRoll(db, tokenBuff.id);
-    }
-    if (roll.escapeMarriageId) closeEscape(db, roll, "married", now, userId);
+    if (!claimConserved) spendClaim(true);
+    if (roll.escapeMarriageId)
+      closeEscape(
+        db,
+        roll,
+        "married",
+        now,
+        inheritedEscape?.recipientId ?? userId,
+      );
     closeCharacterRolls(db, guildId, roll.characterId);
     if (roll.mysterySessionId)
       finishMystery(db, roll.mysterySessionId, "claimed", now);
@@ -430,6 +554,9 @@ export function claimRollInTransaction(
       status: "married",
       characterName: roll.characterName,
       characterId: roll.characterId,
+      ...(inheritedEscape?.inherited
+        ? { inherited: true, recipientId: inheritedEscape.recipientId }
+        : {}),
       ...(claimConserved ? { claimConserved: true } : {}),
     };
   })();

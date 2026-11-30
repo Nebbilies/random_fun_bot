@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { clearCharacterInheritance } from "../../lib/characterAvailability.js";
 const SOULBIND_LOCK = "soulbind";
 /** @param {DatabaseSync} db @param {string} sql @param {...any} params @returns {any} */
 function firstRow(db, sql, ...params) {
@@ -61,7 +62,7 @@ export function writeOwnership(
   marriedAt,
   marriageId,
 ) {
-  return (
+  const transferred =
     db
       .prepare(
         `UPDATE marriages SET owner_id = ?, married_at = ?
@@ -74,6 +75,8 @@ export function writeOwnership(
         characterId,
         fromOwnerId,
         marriageId ?? null,
-      ).changes === 1
-  );
+      ).changes === 1;
+  if (transferred)
+    clearCharacterInheritance(db, guildId, characterId, fromOwnerId);
+  return transferred;
 }

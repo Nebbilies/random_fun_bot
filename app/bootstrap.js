@@ -27,6 +27,7 @@ import {
   recoverVaultSessions,
 } from "../lib/vaultRuntime.js";
 import { recoverItemActionRuntime } from "../lib/itemActionRuntime.js";
+import { restoreOwnershipItemMembers } from "../lib/ownershipItemMembers.js";
 import { cleanupExpiredItems } from "../lib/itemExpiryCleanup.js";
 import { recoverBinocularsUses } from "../lib/binocularsUse.js";
 import { recoverSelectedAffectionRewards } from "../lib/affectionRewards.js";
@@ -38,6 +39,7 @@ import {
 import { createMessageHandler } from "./events/messageCreate.js";
 import { createInteractionHandler } from "./events/interactionCreate.js";
 import { createReactionHandler } from "./events/messageReactionAdd.js";
+import { cancelDeletedOwnershipBoards } from "../lib/ownershipOffers.js";
 import { createLandmineHandler } from "../features/landmine/landmineMessageHandler.js";
 import { startVoicePing } from "../features/voicePing/voicePingRuntime.js";
 import { startRecoveryWorker } from "./recoveryWorker.js";
@@ -130,6 +132,24 @@ export async function startBot(config, options = {}) {
     Events.MessageReactionAdd,
     createReactionHandler({ yoshiko, isReady }),
   );
+  const cancelDeletedOffers = (guildId, channelId, messageIds) => {
+    try {
+      cancelDeletedOwnershipBoards(
+        yoshiko.catalogDb,
+        guildId,
+        channelId,
+        messageIds,
+      );
+    } catch (error) {
+      console.error("Deleted ownership board reconciliation failed:", error);
+    }
+  };
+  client.on(Events.MessageDelete, (message) =>
+    cancelDeletedOffers(message.guildId, message.channelId, [message.id]),
+  );
+  client.on(Events.MessageBulkDelete, (messages, channel) =>
+    cancelDeletedOffers(channel.guildId, channel.id, [...messages.keys()]),
+  );
   client.once(Events.ClientReady, async () => {
     client.user.setActivity("Se hoat dong khi thay 727");
     console.log("dmLam");
@@ -179,6 +199,7 @@ export async function prepareGameRuntime({
   runRecovery = runGameRecovery,
 }) {
   finishDiscordLogin?.();
+  await restoreOwnershipItemMembers(yoshiko.catalogDb, yoshiko.client);
   await runSeasonWork({
     db: yoshiko.catalogDb,
     client: yoshiko.client,
