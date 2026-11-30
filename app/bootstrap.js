@@ -39,6 +39,7 @@ import {
 import { createMessageHandler } from "./events/messageCreate.js";
 import { createInteractionHandler } from "./events/interactionCreate.js";
 import { createReactionHandler } from "./events/messageReactionAdd.js";
+import { cancelDeletedOwnershipBoards } from "../lib/ownershipOffers.js";
 import { createLandmineHandler } from "../features/landmine/landmineMessageHandler.js";
 import { startVoicePing } from "../features/voicePing/voicePingRuntime.js";
 import { startRecoveryWorker } from "./recoveryWorker.js";
@@ -130,6 +131,24 @@ export async function startBot(config, options = {}) {
   client.on(
     Events.MessageReactionAdd,
     createReactionHandler({ yoshiko, isReady }),
+  );
+  const cancelDeletedOffers = (guildId, channelId, messageIds) => {
+    try {
+      cancelDeletedOwnershipBoards(
+        yoshiko.catalogDb,
+        guildId,
+        channelId,
+        messageIds,
+      );
+    } catch (error) {
+      console.error("Deleted ownership board reconciliation failed:", error);
+    }
+  };
+  client.on(Events.MessageDelete, (message) =>
+    cancelDeletedOffers(message.guildId, message.channelId, [message.id]),
+  );
+  client.on(Events.MessageBulkDelete, (messages, channel) =>
+    cancelDeletedOffers(channel.guildId, channel.id, [...messages.keys()]),
   );
   client.once(Events.ClientReady, async () => {
     client.user.setActivity("Se hoat dong khi thay 727");

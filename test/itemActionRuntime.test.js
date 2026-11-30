@@ -6,6 +6,7 @@ import { openCatalog } from "../lib/catalogDb.js";
 import { ensureMainFranchiseTable } from "./helpers/mainFranchiseTable.js";
 import { addItemToInventory, getInventory } from "../lib/itemStorage.js";
 import { getItemAction } from "../lib/itemActionStorage.js";
+import { isCharacterReserved } from "../lib/characterAvailability.js";
 import {
   activateItemAction,
   updateItemSelection,
@@ -664,9 +665,22 @@ test("Dead Man's Switch opens an owner-bound private confirmation and arms priva
 
 test("Broken Hourglass uses the requested header and Rescue Contract shows the recipient and portrait", async (t) => {
   const f = fixture(t);
+  const members = new Map();
   f.client.guilds = {
     cache: new Map([
-      ["1", { members: { fetch: async () => ({ user: { bot: false } }) } }],
+      [
+        "1",
+        {
+          members: {
+            cache: members,
+            fetch: async ({ user }) => {
+              const member = { user: { bot: false } };
+              members.set(user, member);
+              return member;
+            },
+          },
+        },
+      ],
     ]),
   };
   const hourglass = await launch(f, "broken_hourglass");
@@ -707,6 +721,63 @@ test("Broken Hourglass uses the requested header and Rescue Contract shows the r
   assert.match(JSON.stringify(prompt.payload), /# Rescue Contract fulfilled!/);
   assert.match(JSON.stringify(prompt.payload), /<@303> received/);
   assert.match(JSON.stringify(prompt.payload), /rescue\.png/);
+});
+
+test("Rescue Contract defers without spending when a confirmed recipient leaves before settlement", async (t) => {
+  const f = fixture(t);
+  const target = marry(f, 1, "202");
+  const action = await launch(f, "rescue_contract");
+  const prompt = f.sent[0];
+  updateItemSelection(f.db, action.id, "1", "101", {
+    targets: [target],
+    recipientId: "303",
+  });
+  const cache = new Map();
+  const targetLookup = Promise.withResolvers();
+  const recipientChecked = Promise.withResolvers();
+  const member = { user: { bot: false } };
+  f.client.guilds = {
+    cache: new Map([
+      [
+        "1",
+        {
+          members: {
+            cache,
+            fetch: async ({ user }) => {
+              if (user === "202") await targetLookup.promise;
+              cache.set(user, member);
+              if (user === "303") recipientChecked.resolve();
+              return member;
+            },
+          },
+        },
+      ],
+    ]),
+  };
+  const interaction = f.click(control(prompt, "confirm"), prompt);
+  const confirming = onItemActionInteraction(f.db, interaction);
+  await recipientChecked.promise;
+  cache.delete("303");
+  targetLookup.resolve();
+  await confirming;
+  assert.match(interaction.replies[0].content, /Confirm again to retry/);
+  assert.equal(getItemAction(f.db, action.id).state, "confirming");
+  assert.equal(getInventory(f.db, "1", "101").length, 1);
+  assert.equal(
+    f.db.prepare("SELECT owner_id FROM marriages WHERE character_id=1").get()
+      .owner_id,
+    "202",
+  );
+  await onItemActionInteraction(
+    f.db,
+    f.click(control(prompt, "confirm"), prompt),
+  );
+  assert.equal(getItemAction(f.db, action.id).state, "resolved");
+  assert.equal(
+    f.db.prepare("SELECT owner_id FROM marriages WHERE character_id=1").get()
+      .owner_id,
+    "303",
+  );
 });
 
 test("Hostage delivers public stakes, binds target controls and resolves Exchange exactly once", async (t) => {
@@ -1069,6 +1140,7 @@ test("delivery reconciliation rotates past 100 failures and releases an overdue 
   assert.equal(getItemAction(f.db, action.id).state, "offer_posting");
   await runtime.reconcile();
   assert.equal(getItemAction(f.db, action.id).state, "canceled");
+  assert.equal(isCharacterReserved(f.db, "1", own.characterId), false);
   assert.equal(getItemAction(f.db, "failed-0").delivery_pending, 1);
   assert.equal(getInventory(f.db, "1", "101").length, 1);
 });

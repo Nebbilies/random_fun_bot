@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
   actOnOwnershipOffer,
+  cancelDeletedOwnershipBoards,
   expireOwnershipOffers,
   settleOfferPublication,
 } from "../lib/ownershipOffers.js";
@@ -36,7 +37,11 @@ import {
   onOwnershipOfferInteraction,
   publishOwnershipOffer,
 } from "../lib/ownershipOfferRuntime.js";
-import { deliverOwnershipAnnouncement } from "../lib/ownershipAnnouncements.js";
+import {
+  deliverOwnershipAnnouncement,
+  enqueueOwnershipAnnouncement,
+  sweepOwnershipAnnouncements,
+} from "../lib/ownershipAnnouncements.js";
 import { Collection } from "discord.js";
 import { executeItemUseById } from "../lib/itemActivation.js";
 import { immediateActionCards } from "../lib/itemCharacterPresentation.js";
@@ -114,6 +119,142 @@ function announcementChannel() {
   };
   return { client, messages };
 }
+
+test("announcement recovery reaches a later channel after 100 fetch failures", async (t) => {
+  const db = openCatalog(":memory:");
+  t.after(() => db.close());
+  t.mock.method(console, "warn", () => {});
+  const now = Date.now();
+  for (let index = 0; index <= 100; index++)
+    enqueueOwnershipAnnouncement(
+      db,
+      `job:${index}`,
+      {
+        guildId: "1",
+        channelId: index < 100 ? "99" : "10",
+        actorId: "101",
+        sourceKey: "job",
+        now,
+      },
+      [{ title: `Job ${index}` }],
+    );
+  const { client, messages } = announcementChannel();
+  const fetch = client.channels.fetch;
+  client.channels.fetch = async (channelId) => {
+    if (channelId === "99") throw new Error("Unavailable");
+    return fetch();
+  };
+  sweepOwnershipAnnouncements(db, client, now);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(messages.size, 0);
+  sweepOwnershipAnnouncements(db, client, now);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(messages.size, 1);
+  assert.match(JSON.stringify([...messages.values()]), /Job 100/);
+  assert.equal(getItemAction(db, "job:0").delivery_pending, 1);
+});
+
+test("Wager reveals the winner before Inheritance while reserving the vault immediately", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  installEmptyFinalCatalog(db);
+  t.after(() => db.close());
+  let clock = Date.now();
+  const [own, target] = stakes(db, [
+    [randomUUID(), 100, "101"],
+    [randomUUID(), 90, "202"],
+  ]);
+  activate(
+    db,
+    "inheritance",
+    "202",
+    { own: target, recipientId: "303" },
+    () => 0,
+    clock,
+  );
+  const result = activate(
+    db,
+    "rivals_wager",
+    "101",
+    { own, targets: [target] },
+    () => 0,
+    clock,
+  );
+  assert.equal(getMarriage(db, "1", target.characterId).ownerId, "303");
+  assert.equal(
+    db.prepare("SELECT count(*) AS count FROM vault_sessions").get().count,
+    1,
+  );
+  assert.deepEqual(
+    db
+      .prepare(
+        "SELECT id FROM item_actions WHERE kind='ownership_announcement'",
+      )
+      .all()
+      .map(({ id }) => id),
+    [result.announcementId],
+  );
+  const { client, messages } = announcementChannel();
+  await deliverOwnershipAnnouncement(db, client, result.announcementId, {
+    now: () => clock,
+    wait: async (ms) => {
+      clock += ms;
+    },
+  });
+  const [setup, winner, inheritance] = [...messages.values()].map((message) =>
+    JSON.stringify(message),
+  );
+  assert.match(setup, /coin is in the air/);
+  assert.match(winner, /<@101> wins the wager!/);
+  assert.match(inheritance, /Inheritance fulfilled!.*<@303>/);
+});
+
+test("single and bulk deletion IDs cancel only matching acknowledged boards", (t) => {
+  const db = openCatalog(":memory:");
+  t.after(() => db.close());
+  const now = Date.now();
+  const offers = stakes(db, [
+    [1, 100, "101"],
+    [2, 110, "101"],
+    [3, 120, "101"],
+  ]).map((own, index) => {
+    const source = addItemToInventory(db, "1", "101", "public_auction", 1, {
+      now,
+    }).item;
+    const action = createItemAction(db, {
+      guildId: "1",
+      actorId: "101",
+      channelId: "10",
+      inventoryId: source.id,
+      selections: { own },
+      now,
+    });
+    assert.equal(
+      activateItemAction(db, {
+        actionId: action.id,
+        guildId: "1",
+        actorId: "101",
+        now,
+      }).status,
+      "offer_posting",
+    );
+    const messageId = String(50 + index);
+    settleOfferPublication(db, action.id, { messageId, now });
+    db.prepare("UPDATE item_actions SET delivery_pending=0 WHERE id=?").run(
+      action.id,
+    );
+    return { own, action, messageId };
+  });
+  cancelDeletedOwnershipBoards(db, "2", "10", ["50"]);
+  cancelDeletedOwnershipBoards(db, "1", "11", ["50"]);
+  assert.equal(getItemAction(db, offers[0].action.id).state, "auction_bidding");
+  cancelDeletedOwnershipBoards(db, "1", "10", ["50"]);
+  assert.equal(getItemAction(db, offers[1].action.id).state, "auction_bidding");
+  cancelDeletedOwnershipBoards(db, "1", "10", ["51", "52", "unknown"]);
+  for (const { own, action } of offers) {
+    assert.equal(getItemAction(db, action.id).state, "canceled");
+    assert.equal(isCharacterReserved(db, "1", own.characterId), false);
+  }
+});
 
 for (const [draw, winner] of [
   [0, "101"],
@@ -430,7 +571,7 @@ test("Master Key reports the actual Inheritance recipient", () => {
   }
 });
 
-test("failed startup membership lookup defers Inheritance until absence is confirmed", async () => {
+test("failed membership lookup defers Inheritance and confirmed absence expires", async (t) => {
   const db = openCatalog(":memory:");
   try {
     addActiveBuff(
@@ -442,7 +583,9 @@ test("failed startup membership lookup defers Inheritance until absence is confi
       null,
       1,
     );
-    const lookup = Promise.withResolvers();
+    let lookup = Promise.withResolvers();
+    let clock = Date.now();
+    t.mock.method(Date, "now", () => clock);
     const members = {
       cache: new Map(),
       fetch: async ({ user }) => {
@@ -460,6 +603,17 @@ test("failed startup membership lookup defers Inheritance until absence is confi
     lookup.reject(Object.assign(new Error("left"), { code: 10007 }));
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(isOwnershipItemMember(db, "1", "303"), false);
+    clock += 31_000;
+    lookup = Promise.withResolvers();
+    assert.throws(
+      () => isOwnershipItemMember(db, "1", "303"),
+      /verify server membership/,
+    );
+    const rejoined = { user: { bot: false } };
+    members.cache.set("303", rejoined);
+    lookup.resolve(rejoined);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(isOwnershipItemMember(db, "1", "303"), true);
   } finally {
     db.close();
   }

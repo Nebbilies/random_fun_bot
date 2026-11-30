@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openCatalog } from "../lib/catalogDb.js";
 import { MAIN_FRANCHISE_DDL } from "../lib/catalogFinalSchema.js";
-import { addItemToInventory } from "../lib/itemStorage.js";
+import { addActiveBuff, addItemToInventory } from "../lib/itemStorage.js";
 import { marryCharacter, getMarriage } from "../lib/characterMarriage.js";
 import { createItemAction, activateItemAction } from "../lib/itemActions.js";
 import {
@@ -16,6 +16,8 @@ import {
   getGameConfig,
 } from "../lib/gameConfig.js";
 import { publishThreadbreakerReveal } from "../lib/threadbreakerReveal.js";
+import { getItemAction } from "../lib/itemActionStorage.js";
+import { deliverOwnershipAnnouncement } from "../lib/ownershipAnnouncements.js";
 import { aegisOfFidelity } from "../lib/items/aegisOfFidelity.js";
 
 function setup(t) {
@@ -104,6 +106,73 @@ test("Threadbreaker description preserves emphasis and resolves the configured c
   assert.match(item.description, /\*\*highest rank \*number\*\*\*/);
   assert.match(item.description, /25%/);
 });
+test(
+  "Threadbreaker holds each retaliation until its first protecting verdict is shown",
+  { timeout: 15_000 },
+  async (t) => {
+    const { db, action } = setup(t);
+    addActiveBuff(db, "1", "202", "dead_mans_switch", null, null, 1);
+    const result = activateItemAction(db, {
+      actionId: action.id,
+      guildId: "1",
+      actorId: "101",
+      now: 1001,
+      random: () => 0,
+    });
+    const jobId = result.retaliation[0].announcementId;
+    assert.equal(getItemAction(db, jobId).deadline_at, null);
+    const packets = [];
+    const messages = new Map();
+    const finished = Promise.withResolvers();
+    const capture = (payload) => packets.push(JSON.stringify(payload));
+    const channel = {
+      guildId: "1",
+      messages: { fetch: async (id) => messages.get(id) },
+      send: async (payload) => {
+        const message = {
+          id: String(messages.size + 1),
+          edit: async (update) => capture(update),
+        };
+        messages.set(message.id, message);
+        capture(payload);
+        if (packets.at(-1).includes("# Retaliation")) finished.resolve();
+        return message;
+      },
+    };
+    const client = { channels: { fetch: async () => channel } };
+    await deliverOwnershipAnnouncement(db, client, jobId);
+    db.prepare("UPDATE item_actions SET deadline_at=1001 WHERE id=?").run(
+      jobId,
+    );
+    await deliverOwnershipAnnouncement(db, client, jobId);
+    assert.deepEqual(packets, []);
+    db.prepare("UPDATE item_actions SET deadline_at=NULL WHERE id=?").run(
+      jobId,
+    );
+    await publishThreadbreakerReveal({
+      db,
+      action: getItemAction(db, action.id),
+      channel,
+      client,
+      wait: async () => {},
+      saveProgress: (progress) => {
+        db.prepare(
+          `UPDATE item_actions SET selections_json=json_set(selections_json,'$._ui.threadbreakerReveal',json(?)) WHERE id=?`,
+        ).run(JSON.stringify(progress), action.id);
+      },
+    });
+    await finished.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    const verdict = packets.findIndex((entry) =>
+      entry.includes("Blocked by Dead Man’s Switch."),
+    );
+    const trigger = packets.findIndex((entry) =>
+      entry.includes("Dead Man's Switch triggered!"),
+    );
+    assert.ok(verdict >= 0 && trigger > verdict);
+  },
+);
+
 test("Threadbreaker splits a legacy ending and resumes after the last successful chunk", async (t) => {
   const { db, action } = setup(t);
   action.result = {
@@ -119,6 +188,7 @@ test("Threadbreaker splits a legacy ending and resumes after the last successful
   };
   action.selections._ui = { threadbreakerReveal: { stage: "suspense" } };
   const sent = [];
+  let rejectedBody;
   const publish = (fail) =>
     publishThreadbreakerReveal({
       db,
@@ -128,8 +198,11 @@ test("Threadbreaker splits a legacy ending and resumes after the last successful
       },
       channel: {
         send: async (data) => {
-          if (fail && sent.length === 1) throw new Error("Unavailable");
           const body = data.components[0].toJSON().content;
+          if (fail && sent.length === 1) {
+            rejectedBody = body;
+            throw new Error("Unavailable");
+          }
           assert.ok(body.length < 4000);
           sent.push(body);
         },
@@ -139,6 +212,7 @@ test("Threadbreaker splits a legacy ending and resumes after the last successful
   assert.match(sent[0], /80 × No eligible character/);
   await publish(false);
   assert.equal(sent.length, 2);
+  assert.equal(sent[1], rejectedBody);
   assert.equal(action.selections._ui.threadbreakerReveal.stage, "done");
 });
 
