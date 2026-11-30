@@ -469,9 +469,27 @@ test("!imar lets the player choose between matching franchises and displays char
     customId: "franchise:choose",
     values: ["10"],
     user: { id: "owner" },
-    deferUpdate: async () => {},
+    deferUpdate: async () => acknowledgement.promise,
   };
-  await collector.listeners("collect")[0](interaction);
+  const acknowledgement = Promise.withResolvers();
+  const collect = collector.listeners("collect")[0];
+  const selecting = collect(interaction);
+  const repeatResponses = [];
+  try {
+    await collect({
+      ...interaction,
+      reply: async (response) => repeatResponses.push(response.content),
+    });
+  } finally {
+    acknowledgement.resolve();
+    await selecting;
+  }
+  t.diagnostic(
+    `responses to repeat click while first is pending: ${repeatResponses.length}`,
+  );
+  assert.deepEqual(repeatResponses, [
+    "A franchise update is already in progress.",
+  ]);
   const section = payload.components[0].toJSON().components[0];
   assert.equal(section.accessory.media.url, "https://example.com/sao.jpg");
   const result = section.components[0].content;

@@ -109,6 +109,7 @@ function choose(f, session, action = "A") {
     isStringSelectMenu: () => false,
     deferUpdate: async () => {},
     reply: async () => {},
+    followUp: async () => {},
     update: (payload) => message.edit(payload),
   };
 }

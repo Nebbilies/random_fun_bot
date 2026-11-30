@@ -130,6 +130,7 @@ function click(vaultId, message, extra = {}) {
     channel: message.channel,
     deferUpdate: async () => {},
     reply: async () => {},
+    followUp: async () => {},
     update: async (payload) => message.edit(payload),
     ...extra,
   };
@@ -145,6 +146,59 @@ async function start(f, d) {
     now: () => 2000,
   });
 }
+
+test("vault picks acknowledge before revealing or waiting on another pick", async (t) => {
+  const f = fixture(t);
+  const d = discord();
+  const reserved = reservePaidVaultSession(
+    f.db,
+    request({ capturedOutcome: outcome() }),
+  );
+  const started = await start(f, d);
+  const delivery = Promise.withResolvers();
+  const delivering = Promise.withResolvers();
+  const send = d.channel.send;
+  d.channel.send = async (payload) => {
+    delivering.resolve();
+    await delivery.promise;
+    return send(payload);
+  };
+  let rewardAtAcknowledgement;
+  const first = onVaultInteraction(
+    f.db,
+    click(reserved.vaultId, started.message, {
+      deferUpdate: async () => {
+        rewardAtAcknowledgement = Boolean(
+          getVaultReward(f.db, reserved.vaultId),
+        );
+      },
+    }),
+    { now: () => 4000 },
+  );
+  await delivering.promise;
+  const repeatResponses = [];
+  const repeat = onVaultInteraction(
+    f.db,
+    click(reserved.vaultId, started.message, {
+      deferUpdate: async () => repeatResponses.push("defer"),
+      reply: async () => repeatResponses.push("reply"),
+      followUp: async () => repeatResponses.push("follow-up"),
+    }),
+    { now: () => 4000 },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const responsesWhileQueued = [...repeatResponses];
+  delivery.resolve();
+  await Promise.all([first, repeat]);
+
+  t.diagnostic(
+    `reward existed at first acknowledgement: ${rewardAtAcknowledgement}; repeat responses while queued: ${responsesWhileQueued.length}`,
+  );
+  assert.equal(rewardAtAcknowledgement, false);
+  assert.deepEqual(responsesWhileQueued, ["defer"]);
+  assert.deepEqual(repeatResponses, ["defer", "follow-up"]);
+  assert.equal(getInventory(f.db, "10001", "roller", 4000).length, 1);
+});
 
 test("paid reservation rolls back with allowance transaction, adopts by command and survives reopen/repeated choice", async (t) => {
   const f = fixture(t),

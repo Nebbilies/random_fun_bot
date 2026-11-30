@@ -1,4 +1,5 @@
 import { currentSeason } from "../features/seasons/seasonStore.js";
+import { claimedCollectorInteractions } from "../app/events/collectorInteractions.js";
 import { getGameConfig } from "../lib/gameConfig.js";
 import {
   ButtonBuilder,
@@ -179,6 +180,8 @@ export async function run(ctx) {
     });
   }
   collector.on("collect", async (interaction) => {
+    if (!interaction.customId?.startsWith("divorce:")) return;
+    claimedCollectorInteractions.add(interaction);
     let ownsLock = false;
     try {
       if (interaction.user.id !== actorId || interaction.guildId !== guildId) {

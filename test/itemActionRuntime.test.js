@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MessageFlags } from "discord.js";
 import { getConfigView, saveConfigSection } from "../lib/gameConfig.js";
 import { openCatalog } from "../lib/catalogDb.js";
 import { ensureMainFranchiseTable } from "./helpers/mainFranchiseTable.js";
@@ -660,6 +661,53 @@ test("Hostage delivers public stakes, binds target controls and resolves Exchang
   assert.equal(getItemAction(f.db, action.id).result.choice, "exchange");
 });
 
+test("Hostage acknowledges before reading the action and answers a repeat confirm", async (t) => {
+  const f = fixture(t);
+  const own = marry(f, 1, "101");
+  const target = marry(f, 2, "202");
+  const action = await launch(f, "hostage_note");
+  await nominate(f, action, own, target);
+  const id = control(f.sent[0], "confirm");
+  const prepare = t.mock.method(f.db, "prepare");
+  const acknowledgement = Promise.withResolvers();
+  const first = f.click(id);
+  const defer = first.deferUpdate;
+  first.deferUpdate = async () => {
+    await acknowledgement.promise;
+    await defer();
+  };
+  const confirming = onItemActionInteraction(f.db, first);
+  const readsBeforeAcknowledgement = prepare.mock.callCount();
+  const repeat = f.click(id);
+  try {
+    await onItemActionInteraction(f.db, repeat);
+  } finally {
+    acknowledgement.resolve();
+    await confirming;
+  }
+  assert.equal(readsBeforeAcknowledgement, 0);
+  assert.match(repeat.replies[0]?.content ?? "", /already being processed/);
+  assert.equal(getItemAction(f.db, action.id).state, "active");
+});
+
+test("Masquerade user select does not retry an expired acknowledgement or change the selection", async (t) => {
+  const f = fixture(t);
+  const action = await launch(f, "grand_masquerade");
+  const interaction = f.click(control(f.sent[0], "users"), f.sent[0], "101", [
+    "202",
+    "303",
+    "404",
+  ]);
+  interaction.deferUpdate = async () => {
+    throw Object.assign(new Error("Unknown interaction"), { code: 10062 });
+  };
+  const notice = t.mock.method(console, "error", () => {});
+  await onItemActionInteraction(f.db, interaction);
+  assert.deepEqual(interaction.replies, []);
+  assert.equal(getItemAction(f.db, action.id).selections._ui?.users, undefined);
+  assert.equal(notice.mock.callCount(), 1);
+});
+
 test("normal reconciliation preserves an in-flight delivery; startup refunds it", async (t) => {
   const f = fixture(t);
   const runtime = await recoverItemActionRuntime(f.db, f.client);
@@ -1012,8 +1060,8 @@ for (const [kind, verb] of [
       .get(action.id).selections_json;
     const click = f.click(`item:${action.id}:${verb}`, msg, "101", []);
     await onItemActionInteraction(f.db, click);
-    assert.ok(click.replies.length);
-    assert.equal(click.deferred, undefined);
+    assert.equal(click.replies.length, 1);
+    assert.equal(click.replies[0].flags, MessageFlags.Ephemeral);
     assert.equal(
       f.db
         .prepare("SELECT selections_json FROM item_actions WHERE id=?")
@@ -1045,7 +1093,8 @@ test("Chronicle binds selection to owner, guild, channel and canonical message; 
     if (mismatch === "message")
       click.message = { id: "noncanonical", channelId: "10" };
     await onItemActionInteraction(f.db, click);
-    assert.equal(click.deferred, undefined);
+    assert.equal(click.replies.length, 1);
+    assert.equal(click.replies[0].flags, MessageFlags.Ephemeral);
     assert.equal(
       getItemAction(f.db, action.id).selections.returnTarget,
       undefined,

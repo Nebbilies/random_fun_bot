@@ -208,7 +208,17 @@ export async function runFranchiseCommand(ctx) {
       });
       return;
     }
-    if (busy || expired) return;
+    if (busy || expired) {
+      await interaction
+        .reply({
+          content: expired
+            ? "This franchise picker has expired. Run the command again."
+            : "A franchise update is already in progress.",
+          flags: MessageFlags.Ephemeral,
+        })
+        .catch(console.error);
+      return;
+    }
     busy = true;
     try {
       await interaction.deferUpdate();

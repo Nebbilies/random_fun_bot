@@ -1,4 +1,5 @@
 import { MessageFlags } from "discord.js";
+import { claimedCollectorInteractions } from "../app/events/collectorInteractions.js";
 import {
   hasAffection,
   getSoulmateState,
@@ -153,6 +154,7 @@ export async function run(ctx) {
   });
   collector.on("collect", async (interaction) => {
     if (!interaction.customId?.startsWith("soulmate:")) return;
+    claimedCollectorInteractions.add(interaction);
     if (!scopeMatches(interaction, ctx, reply)) {
       await rejectControl(interaction);
       return;

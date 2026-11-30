@@ -1,4 +1,5 @@
 import { currentSeason } from "../seasons/seasonStore.js";
+import { claimedCollectorInteractions } from "../../app/events/collectorInteractions.js";
 import {
   mentions,
   confirmationUser,
@@ -166,6 +167,9 @@ async function sendHarem(request) {
     time: session.rules.controls.lifetimeMs,
   });
   collector.on("collect", async (interaction) => {
+    if (!["xfer:page:prev", "xfer:page:next"].includes(interaction.customId))
+      return;
+    claimedCollectorInteractions.add(interaction);
     try {
       if (
         interaction.user.id !== ownerId ||
@@ -178,12 +182,12 @@ async function sendHarem(request) {
         });
         return;
       }
-      if (interaction.customId === "xfer:page:prev" && page > 0) page--;
-      else if (interaction.customId === "xfer:page:next" && page < pages - 1)
-        page++;
-      else return;
+      const step = interaction.customId === "xfer:page:prev" ? -1 : 1;
+      const nextPage = Math.max(0, Math.min(page + step, pages - 1));
+      const pageChanged = nextPage !== page;
+      page = nextPage;
       await interaction.deferUpdate();
-      if (typeof sent.edit === "function")
+      if (pageChanged && typeof sent.edit === "function")
         await sent.edit({ components: render(false) });
     } catch (error) {
       console.error("Character list paging failed:", error);
@@ -244,6 +248,8 @@ async function sendCharacterPicker(db, session, responderId, entries, entry) {
     time: session.rules.controls.lifetimeMs,
   });
   collector?.on("collect", async (interaction) => {
+    if (![chooseId, previousId, nextId].includes(interaction.customId)) return;
+    claimedCollectorInteractions.add(interaction);
     let ownsLock = false;
     try {
       if (
@@ -321,6 +327,8 @@ async function sendConfirmation(db, session) {
     time: session.rules.controls.lifetimeMs,
   });
   collector?.on("collect", async (interaction) => {
+    if (!["xfer:confirm", "xfer:cancel"].includes(interaction.customId)) return;
+    claimedCollectorInteractions.add(interaction);
     try {
       if (
         interaction.user.id !== confirmationUser(session) ||

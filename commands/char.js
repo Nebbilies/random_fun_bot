@@ -1,4 +1,5 @@
 import { characterMainFranchises } from "../lib/characterSeries.js";
+import { claimedCollectorInteractions } from "../app/events/collectorInteractions.js";
 import { getGameConfig } from "../lib/gameConfig.js";
 import {
   ActionRowBuilder,
@@ -309,6 +310,7 @@ export async function run(ctx) {
     } catch {
       return;
     }
+    claimedCollectorInteractions.add(submission);
     const input = submission.fields.getTextInputValue(PAGE_INPUT_ID).trim();
     const target = Number(input);
     if (!/^\d+$/.test(input) || target < 1 || target > pages) {
@@ -336,6 +338,8 @@ export async function run(ctx) {
   collector.on("collect", async (interaction) => {
     try {
       const id = interaction.customId;
+      if (!id?.startsWith("char:")) return;
+      claimedCollectorInteractions.add(interaction);
       if (
         ["char:report", "char:gender-report"].includes(id) &&
         selected &&

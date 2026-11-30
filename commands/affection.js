@@ -1,4 +1,5 @@
 import { MessageFlags } from "discord.js";
+import { claimedCollectorInteractions } from "../app/events/collectorInteractions.js";
 import {
   hasAffection,
   getAffectionOverview,
@@ -158,6 +159,7 @@ export async function run(ctx) {
   });
   collector.on("collect", async (interaction) => {
     if (!interaction.customId?.startsWith("affection:")) return;
+    claimedCollectorInteractions.add(interaction);
     if (!scopeMatches(interaction, ctx, reply)) {
       await rejectControl(interaction);
       return;

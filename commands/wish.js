@@ -7,6 +7,7 @@ import {
   markCharacterOwnership,
 } from "../lib/characterOwnershipDisplay.js";
 import { getGameConfig } from "../lib/gameConfig.js";
+import { claimedCollectorInteractions } from "../app/events/collectorInteractions.js";
 import {
   ActionRowBuilder,
   ContainerBuilder,
@@ -134,12 +135,13 @@ async function save(ctx, characterId, name, { target }) {
       ctx.prefix,
       getWishlistLimit(ctx.yoshiko.catalogDb, ctx.message.guildId),
     );
-    if (target) await target.reply({ content, flags: MessageFlags.Ephemeral });
+    if (target)
+      await target.followUp({ content, flags: MessageFlags.Ephemeral });
     else await ctx.message.reply(content);
-    return;
+    return false;
   }
   if (target)
-    await target.update(
+    await target.editReply(
       listPayload(
         wishesOf(ctx),
         ctx.prefix,
@@ -154,6 +156,7 @@ async function save(ctx, characterId, name, { target }) {
         getWishlistLimit(ctx.yoshiko.catalogDb, ctx.message.guildId),
       ),
     );
+  return true;
 }
 /**
  * Shows the `!char` style picker and applies the caller's choice to the same message.
@@ -173,12 +176,23 @@ async function pick(ctx, wishes, mode) {
     time: controlLifetime,
   });
   const ownerId = ctx.message.author.id;
+  let busy = false;
   collector.on("collect", async (interaction) => {
     if (interaction.customId !== CHOOSE_ID) return;
+    claimedCollectorInteractions.add(interaction);
     if (interaction.user.id !== ownerId) {
       await interaction
         .reply({
           content: "Only the command author can use this picker.",
+          flags: MessageFlags.Ephemeral,
+        })
+        .catch(() => {});
+      return;
+    }
+    if (busy) {
+      await interaction
+        .reply({
+          content: "A wishlist choice is already being processed.",
           flags: MessageFlags.Ephemeral,
         })
         .catch(() => {});
@@ -194,7 +208,9 @@ async function pick(ctx, wishes, mode) {
       return;
     }
     const characterId = wish.characterId;
+    busy = true;
     try {
+      await interaction.deferUpdate();
       assertSeasonWritable(db, guildId, { season });
       if (mode === "remove") {
         removeWish(ctx.yoshiko.catalogDb, {
@@ -202,26 +218,31 @@ async function pick(ctx, wishes, mode) {
           userId: ownerId,
           characterId,
         });
-        await interaction.update(
+        await interaction.editReply(
           listPayload(
             wishesOf(ctx),
             ctx.prefix,
             getWishlistLimit(ctx.yoshiko.catalogDb, ctx.message.guildId),
           ),
         );
+        collector.stop();
         return;
       }
-      await save(ctx, characterId, wish.name, { target: interaction });
+      if (await save(ctx, characterId, wish.name, { target: interaction }))
+        collector.stop();
     } catch (error) {
       console.error("Wishlist picker failed:", error);
-      await interaction
-        .reply({
-          content: error.code?.startsWith("SEASON_")
-            ? error.message
-            : "Wishlist update failed. Please try again later.",
-          flags: MessageFlags.Ephemeral,
-        })
-        .catch(() => {});
+      if (interaction.deferred)
+        await interaction
+          .followUp({
+            content: error.code?.startsWith("SEASON_")
+              ? error.message
+              : "Wishlist update failed. Please try again later.",
+            flags: MessageFlags.Ephemeral,
+          })
+          .catch(() => {});
+    } finally {
+      busy = false;
     }
   });
 }

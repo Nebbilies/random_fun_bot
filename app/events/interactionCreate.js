@@ -1,9 +1,18 @@
+import { MessageFlags, RESTJSONErrorCodes } from "discord.js";
 import { onRollReport } from "../../lib/characterRollRuntime.js";
 import { onMysteryButton } from "../../lib/mysteryRuntime.js";
 import { onVaultInteraction } from "../../lib/vaultRuntime.js";
 import { onItemActionInteraction } from "../../lib/itemActionRuntime.js";
 import { onInventoryButton } from "../../commands/inv.js";
 import { claimedCollectorInteractions } from "./collectorInteractions.js";
+
+function initialResponseUnavailable(error) {
+  return (
+    error?.code === RESTJSONErrorCodes.UnknownInteraction ||
+    error?.code === RESTJSONErrorCodes.InteractionHasAlreadyBeenAcknowledged
+  );
+}
+
 /** @param {any} options */
 export function createInteractionHandler({
   yoshiko,
@@ -67,7 +76,11 @@ export function createInteractionHandler({
         await onItemActionInteraction(yoshiko.catalogDb, interaction);
       } catch (error) {
         console.error("Item action failed:", error);
-        if (!interaction.replied && !interaction.deferred)
+        if (
+          !initialResponseUnavailable(error) &&
+          !interaction.replied &&
+          !interaction.deferred
+        )
           await interaction
             .reply({
               content: "Item action failed. Please retry.",
@@ -82,13 +95,14 @@ export function createInteractionHandler({
         await onVaultInteraction(yoshiko.catalogDb, interaction);
       } catch (error) {
         console.error("Vault button failed:", error);
-        if (!interaction.replied && !interaction.deferred)
-          await interaction
-            .reply({
-              content: "Vault choice failed. Please try again later.",
-              ephemeral: true,
-            })
-            .catch(console.error);
+        if (!initialResponseUnavailable(error)) {
+          const respond =
+            interaction.replied || interaction.deferred ? "followUp" : "reply";
+          await interaction[respond]({
+            content: "Vault choice failed. Please try again later.",
+            flags: MessageFlags.Ephemeral,
+          }).catch(console.error);
+        }
       }
       return;
     }

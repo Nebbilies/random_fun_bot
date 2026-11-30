@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openCatalog } from "../lib/catalogDb.js";
+import { createInteractionHandler } from "../app/events/interactionCreate.js";
 import { loadCharacterIndex } from "../lib/gameCharacterLookup.js";
 import { addWish, getWishes } from "../lib/characterWishlist.js";
 import { run as wish, listWishes } from "../commands/wish.js";
@@ -105,7 +106,11 @@ async function choose(collector, characterId, userId = "101") {
     update: async (value) => {
       updated = value;
     },
+    editReply: async (value) => {
+      updated = value;
+    },
     reply: async () => {},
+    followUp: async () => {},
     deferUpdate: async () => {},
   };
   collector.emit("collect", interaction);
@@ -186,6 +191,57 @@ test("the picker edits itself into the wishlist view after a choice", async (t) 
   const updated = await choose(mock.collector, 9);
   assert.match(content(updated), /## Wishlist \(1\/7\)/);
   assert.match(content(updated), /#9 • Shared/);
+});
+
+test("a live wishlist picker owns its response while acknowledgement is pending", async (t) => {
+  const db = fixture(t);
+  const mock = context(db, ["wish", "Shared"]);
+  await wish(mock.ctx);
+  const acknowledgement = Promise.withResolvers();
+  const callbacks = [];
+  const deadlines = [];
+  const route = createInteractionHandler({
+    yoshiko: mock.ctx.yoshiko,
+    isReady: () => true,
+    schedule: (callback) => {
+      deadlines.push(callback);
+      return { unref() {} };
+    },
+  });
+  const interaction = {
+    user: { id: "101" },
+    customId: "wish:choose",
+    values: ["9"],
+    reply: async () => callbacks.push("expired"),
+    update: async () => {
+      callbacks.push("update");
+      await acknowledgement.promise;
+      interaction.replied = true;
+    },
+    deferUpdate: async () => {
+      callbacks.push("defer");
+      await acknowledgement.promise;
+      interaction.deferred = true;
+    },
+    editReply: async () => callbacks.push("edit"),
+  };
+  await route(interaction);
+  const selecting = mock.collector.listeners("collect")[0](interaction);
+  deadlines.forEach((callback) => callback());
+  const initialResponses = [...callbacks];
+  const storedBeforeAcknowledgement = getWishes(db, {
+    guildId: "1",
+    userId: "101",
+  }).length;
+  acknowledgement.resolve();
+  await selecting;
+
+  t.diagnostic(
+    `wishlist before acknowledgement finished: ${initialResponses.join(", ")}, ${storedBeforeAcknowledgement} saved wishes`,
+  );
+  assert.deepEqual(initialResponses, ["defer"]);
+  assert.equal(storedBeforeAcknowledgement, 0);
+  assert.deepEqual(callbacks, ["defer", "edit"]);
 });
 
 test("!wish refuses an eighth wish and reports the duplicate", async (t) => {
