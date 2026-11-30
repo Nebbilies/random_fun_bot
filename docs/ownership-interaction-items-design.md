@@ -42,6 +42,15 @@ Use the existing item actions for confirmation, character eligibility, and reser
 
 Set the Bounty Board announcement channel in the server's Ownership Items settings. The bot needs to be able to read message history and post in that channel so it can recover an interrupted publication.
 
+## Checklist for future item changes
+
+- Separate opening an action from committing its outcome. Recheck eligibility and defenses that can change while a prompt is open. Hostage Gamble checks Switch again only when its draw would cause a divorce, including on timeout. Preserve defenses already settled at opening unless the item explicitly calls for another check.
+- For each hostile path, test original eligibility, defense priority, redirection, and ownership loss. Switch stays armed through its duration and may block retaliation without starting another counterattack. Keep Kaimetsu's bypass separate and preserve active soulbinds.
+- Keep ownership changes, the selected claim or inventory debit, and any earned reward in one transaction. Persist the result before publishing so retries and recovery cannot reroll, pay twice, or repeat retaliation.
+- Reserve only characters that must be guaranteed. Revalidate other characters at settlement. Release holds on cancellation, expiry, failed publication, and season rollover. Test existing items against new reservations, including Kaimetsu's ability to cancel offers when it takes their stake.
+- Preserve saved rules and reward offers across releases. Apply rarity and lifetime changes to new acquisitions. Test old snapshots and existing inventory deadlines before adding a setting to a shared payload.
+- Test new items against each other and against the existing effects that share their paths. Include a blocked outcome, an effect armed after opening, a retry after commitment, and a season or expiry boundary where applicable.
+
 ## Author review
 
 Checked the proposal against the interview decisions. The rank range applies to the Wager’s original stakes, and a valid Crown decoy is exempt from that range. Rival’s Wager, Rescue Contract, and Inheritance require no consent from the chosen player. The outcome-specific defense rules keep the Switch first against the original attack and preserve applicable defenses against retaliation. Bounty and Auction reserve the offered character on opposite sides of the transaction: the sponsor’s reward and the seller’s listing, respectively. The proposal is ready for user review before implementation planning.
