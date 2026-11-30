@@ -6,11 +6,11 @@ Status: Approved. Updated during implementation to reflect the confirmed Switch 
 
 Add nine one-charge items and move Counterfeit Crown from Rare to Epic for new acquisitions. Existing Crown copies retain their original expiry deadlines. Its armed effect and defense rules carry forward.
 
-| Rarity | New items |
-| --- | --- |
-| Rare | Rival’s Wager, Soulmate’s Sacrifice, Broken Hourglass |
-| Epic | Bounty Board, Public Auction, Rescue Contract, Inheritance, Wedding Crasher |
-| Legendary | Dead Man’s Switch |
+| Rarity    | New items                                                                   |
+| --------- | --------------------------------------------------------------------------- |
+| Rare      | Rival’s Wager, Soulmate’s Sacrifice, Broken Hourglass                       |
+| Epic      | Bounty Board, Public Auction, Rescue Contract, Inheritance, Wedding Crasher |
+| Legendary | Dead Man’s Switch                                                           |
 
 ## Design choice
 
