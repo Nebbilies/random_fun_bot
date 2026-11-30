@@ -87,6 +87,45 @@ const armed = (db) =>
     (b) => b.buff_id === "cupids_misfire",
   );
 
+test("Misfire inheritance to the roller produces an own appearance, never a self-escape", (t) => {
+  const { db } = fixture(t);
+  marryCharacter(db, "1", id, "202", now);
+  const marriage = db
+    .prepare("SELECT id,married_at FROM marriages WHERE character_id=?")
+    .get(id);
+  addActiveBuff(
+    db,
+    "1",
+    "202",
+    "inheritance",
+    JSON.stringify({
+      characterId: id,
+      marriageId: marriage.id,
+      marriedAt: marriage.married_at,
+      recipientId: "101",
+    }),
+    null,
+    1,
+  );
+  arm(db);
+  const result = reserve(db);
+  assert.equal(result.cupidsMisfire.result, "inherited");
+  assert.equal(result.ownAppearance, true);
+  assert.equal(result.escapeOwnerId, null);
+  assert.equal(result.soulmateReclaimVersion, undefined);
+  assert.equal(getMarriage(db, "1", id).ownerId, "101");
+  const persisted = db
+    .prepare(
+      "SELECT escape_marriage_id,rules_json FROM character_rolls WHERE id=?",
+    )
+    .get(result.rollId);
+  assert.equal(persisted.escape_marriage_id, null);
+  assert.equal(
+    JSON.parse(persisted.rules_json).soulmateReclaimVersion,
+    undefined,
+  );
+});
+
 test("atomic arming rejects duplicate without cost, survives expiry/restart, scoped by guild/user", (t) => {
   const f = fixture(t);
   const db = f.db;

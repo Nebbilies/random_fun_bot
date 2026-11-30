@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MessageFlags } from "discord.js";
+import { Collection, MessageFlags } from "discord.js";
 import { getConfigView, saveConfigSection } from "../lib/gameConfig.js";
 import { openCatalog } from "../lib/catalogDb.js";
 import { ensureMainFranchiseTable } from "./helpers/mainFranchiseTable.js";
@@ -632,6 +632,83 @@ test("Crown selection and confirmation stay private, including announcement retr
   assert.equal(getItemAction(f.db, action.id).delivery_pending, 0);
 });
 
+test("Dead Man's Switch opens an owner-bound private confirmation and arms privately", async (t) => {
+  const f = fixture(t);
+  const action = await launch(f, "dead_mans_switch");
+  const launcher = f.sent[0];
+  const foreign = f.click(control(launcher, "private"), launcher, "202");
+  await onItemActionInteraction(f.db, foreign);
+  assert.match(foreign.replies[0].content, /not yours/);
+  const open = f.click(control(launcher, "private"), launcher);
+  await onItemActionInteraction(f.db, open);
+  const privateMessage = {
+    id: "private",
+    channelId: "10",
+    payload: open.replies[0],
+  };
+  const confirm = control(privateMessage, "confirm");
+  await onItemActionInteraction(f.db, f.click(confirm, launcher));
+  assert.equal(getItemAction(f.db, action.id).state, "confirming");
+  await onItemActionInteraction(f.db, f.click(confirm, privateMessage));
+  assert.ok(privateMessage.payload.flags & MessageFlags.Ephemeral);
+  assert.match(
+    JSON.stringify(privateMessage.payload),
+    /Dead Man's Switch armed/,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(launcher.payload),
+    /Dead Man's Switch|armed/,
+  );
+  assert.equal(getItemAction(f.db, action.id).state, "resolved");
+});
+
+test("Broken Hourglass uses the requested header and Rescue Contract shows the recipient and portrait", async (t) => {
+  const f = fixture(t);
+  f.client.guilds = {
+    cache: new Map([
+      ["1", { members: { fetch: async () => ({ user: { bot: false } }) } }],
+    ]),
+  };
+  const hourglass = await launch(f, "broken_hourglass");
+  const hourglassPrompt = f.sent[0];
+  await onItemActionInteraction(
+    f.db,
+    f.click(control(hourglassPrompt, "recipient"), hourglassPrompt, "101", [
+      "202",
+    ]),
+  );
+  await onItemActionInteraction(
+    f.db,
+    f.click(control(hourglassPrompt, "confirm"), hourglassPrompt),
+  );
+  assert.match(
+    JSON.stringify(hourglassPrompt.payload),
+    /# Broken Hourglass used!/,
+  );
+  assert.equal(getItemAction(f.db, hourglass.id).state, "resolved");
+
+  const target = marry(f, 1, "202");
+  f.db
+    .prepare("UPDATE characters SET image_url=? WHERE id=1")
+    .run("https://example.com/rescue.png");
+  const rescue = await launch(f, "rescue_contract");
+  const prompt = f.sent[1];
+  assert.equal(
+    updateItemSelection(f.db, rescue.id, "1", "101", {
+      targets: [target],
+      recipientId: "303",
+    }),
+    true,
+  );
+  await onItemActionInteraction(
+    f.db,
+    f.click(control(prompt, "confirm"), prompt),
+  );
+  assert.match(JSON.stringify(prompt.payload), /# Rescue Contract fulfilled!/);
+  assert.match(JSON.stringify(prompt.payload), /<@303> received/);
+  assert.match(JSON.stringify(prompt.payload), /rescue\.png/);
+});
+
 test("Hostage delivers public stakes, binds target controls and resolves Exchange exactly once", async (t) => {
   const f = fixture(t);
   const own = marry(f, 1, "101");
@@ -959,6 +1036,41 @@ test("live repair holds the busy guard across replacement sends", async (t) => {
   await repairing;
   assert.equal(getItemAction(f.db, action.id).state, "confirming");
   assert.equal(f.sent.length, 2);
+});
+
+test("delivery reconciliation rotates past 100 failures and releases an overdue unpublished offer", async (t) => {
+  const f = fixture(t);
+  f.channel.guildId = "1";
+  const insert = f.db.prepare(`INSERT INTO item_actions
+    (id,kind,guild_id,actor_id,channel_id,inventory_id,state,selections_json,result_json,created_at,expires_at,delivery_pending)
+    VALUES(?,'broken_hourglass','1','101','99',0,'resolved','{}','{"message":"pending"}',1,1,1)`);
+  for (let index = 0; index < 100; index++) insert.run(`failed-${index}`);
+  const fetchMessage = f.channel.messages.fetch;
+  f.channel.messages.fetch = async (id) =>
+    typeof id === "string" ? fetchMessage(id) : new Collection();
+  f.client.channels.fetch = async (id) => {
+    if (id === "99") throw new Error("channel temporarily unavailable");
+    return f.channel;
+  };
+  const own = marry(f, 1, "101");
+  const action = await launch(f, "public_auction");
+  updateItemSelection(f.db, action.id, "1", "101", { own });
+  assert.equal(
+    activateItemAction(f.db, {
+      actionId: action.id,
+      guildId: "1",
+      actorId: "101",
+      now: Date.now() - 120_000,
+    }).status,
+    "offer_posting",
+  );
+  const runtime = await recoverItemActionRuntime(f.db, f.client);
+  t.after(runtime.stop);
+  assert.equal(getItemAction(f.db, action.id).state, "offer_posting");
+  await runtime.reconcile();
+  assert.equal(getItemAction(f.db, action.id).state, "canceled");
+  assert.equal(getItemAction(f.db, "failed-0").delivery_pending, 1);
+  assert.equal(getInventory(f.db, "1", "101").length, 1);
 });
 
 test("live reconciliation rotates through more than 100 confirmations despite inaccessible older prompts", async (t) => {

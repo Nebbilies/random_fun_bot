@@ -104,6 +104,44 @@ test("Threadbreaker description preserves emphasis and resolves the configured c
   assert.match(item.description, /\*\*highest rank \*number\*\*\*/);
   assert.match(item.description, /25%/);
 });
+test("Threadbreaker splits a legacy ending and resumes after the last successful chunk", async (t) => {
+  const { db, action } = setup(t);
+  action.result = {
+    visited: [],
+    retaliation: [
+      ...Array.from({ length: 80 }, () => ({
+        message: "No eligible character.",
+      })),
+      ...Array.from({ length: 50 }, (_, i) => ({
+        message: `${i}: ${"a".repeat(100)}`,
+      })),
+    ],
+  };
+  action.selections._ui = { threadbreakerReveal: { stage: "suspense" } };
+  const sent = [];
+  const publish = (fail) =>
+    publishThreadbreakerReveal({
+      db,
+      action,
+      saveProgress: (progress) => {
+        action.selections._ui.threadbreakerReveal = progress;
+      },
+      channel: {
+        send: async (data) => {
+          if (fail && sent.length === 1) throw new Error("Unavailable");
+          const body = data.components[0].toJSON().content;
+          assert.ok(body.length < 4000);
+          sent.push(body);
+        },
+      },
+    });
+  await assert.rejects(publish(true), /Unavailable/);
+  assert.match(sent[0], /80 × No eligible character/);
+  await publish(false);
+  assert.equal(sent.length, 2);
+  assert.equal(action.selections._ui.threadbreakerReveal.stage, "done");
+});
+
 test("Threadbreaker reveals suspense, edits verdicts, then sends the exact ending", async (t) => {
   const { db, action } = setup(t);
   action.result = {

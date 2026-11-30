@@ -1,8 +1,14 @@
 import {
   applyOwnershipLoss,
+  interceptWithSwitch,
   retaliateOwnershipItem,
   takeWeddingCrasher,
 } from "../../lib/ownershipItemEffects.js";
+import {
+  enqueueOwnershipAnnouncement,
+  retaliationReveal,
+} from "../../lib/ownershipAnnouncements.js";
+import { escapeMarkdown } from "discord.js";
 import { transaction } from "../../lib/catalogDb.js";
 import { getGameConfig } from "../../lib/gameConfig.js";
 import { withOwnershipOperationClock } from "../../lib/characterOwnershipHistory.js";
@@ -415,6 +421,18 @@ export function claimRollInTransaction(
         status: "wedding_crashed",
         rollId: roll.id,
         retaliation,
+        announcementId: enqueueOwnershipAnnouncement(
+          db,
+          `wedding:${roll.id}:${userId}`,
+          { guildId, channelId, sourceKey: roll.id, actorId: userId, now },
+          [
+            {
+              title: "Wedding Crasher struck!",
+              message: `<@${userId}>'s claim was spent. **${escapeMarkdown(roll.characterName ?? "The character")}** is still available. The reception isn't over yet…`,
+            },
+            retaliationReveal(retaliation),
+          ],
+        ),
       };
       terms.weddingCrasher = { ...terms.weddingCrasher, [userId]: outcome };
       db.prepare("UPDATE character_rolls SET rules_json=? WHERE id=?").run(
@@ -422,6 +440,33 @@ export function claimRollInTransaction(
         roll.id,
       );
       return outcome;
+    }
+    const forcedAttack =
+      roll.escapeMarriageId && terms.forcedEscapeAttackerId
+        ? {
+            guildId,
+            channelId,
+            attackerId: terms.forcedEscapeAttackerId,
+            attackName: "Siren's Call",
+            sourceKey: `escape:${roll.id}`,
+            now,
+            random,
+            isMember,
+          }
+        : null;
+    if (forcedAttack) {
+      const retaliation = interceptWithSwitch(
+        db,
+        forcedAttack,
+        roll.escapeOwnerId,
+      );
+      if (retaliation) {
+        closeEscape(db, roll, "canceled", now);
+        return {
+          status: "escape_blocked",
+          announcementId: retaliation.announcementId,
+        };
+      }
     }
     const claimConserved =
       hasAffection(db) &&
@@ -436,17 +481,11 @@ export function claimRollInTransaction(
         random,
       }).triggered;
     let inheritedEscape = null;
-    if (roll.escapeMarriageId && terms.forcedEscapeAttackerId) {
+    if (forcedAttack) {
       inheritedEscape = applyOwnershipLoss(
         db,
         {
-          guildId,
-          channelId,
-          attackerId: terms.forcedEscapeAttackerId,
-          sourceKey: `escape:${roll.id}`,
-          now,
-          random,
-          isMember,
+          ...forcedAttack,
           onlyIfInherited: true,
         },
         {

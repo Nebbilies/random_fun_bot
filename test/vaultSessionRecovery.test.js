@@ -147,6 +147,47 @@ async function start(f, d) {
   });
 }
 
+test("Inheritance starts the full opening window when a delayed send binds", async (t) => {
+  const f = fixture(t);
+  const d = discord();
+  const reserved = reservePaidVaultSession(
+    f.db,
+    request({
+      commandMessageId: "inheritance:late",
+      paidRollId: null,
+      openOnPublication: true,
+      capturedOutcome: outcome(),
+    }),
+  );
+  let clock = 2000;
+  const send = d.channel.send;
+  d.channel.send = async (payload) => {
+    clock = 62000;
+    assert.equal(
+      inspectVaultSessions(f.db, { now: clock })[0].state,
+      "unopened",
+    );
+    const message = await send(payload);
+    message.createdTimestamp = clock;
+    return message;
+  };
+  await recoverVaultSessions(f.db, d.client, { now: () => clock });
+  d.channel.send = send;
+  const bound = getVaultSession(f.db, reserved.vaultId);
+  assert.equal(bound.deadline, 122000);
+  await recoverVaultSessions(f.db, d.client, { now: () => 70000 });
+  assert.equal(
+    getVaultSession(f.db, reserved.vaultId).deadline,
+    bound.deadline,
+  );
+  await onVaultInteraction(
+    f.db,
+    click(reserved.vaultId, d.messages.get(bound.messageId)),
+    { now: () => 70000 },
+  );
+  assert.equal(getVaultSession(f.db, reserved.vaultId).state, "revealed");
+});
+
 test("vault picks acknowledge before revealing or waiting on another pick", async (t) => {
   const f = fixture(t);
   const d = discord();
