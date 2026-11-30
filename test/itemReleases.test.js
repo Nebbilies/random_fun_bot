@@ -56,10 +56,15 @@ test("guild announcement reveals acquisitions permanently without leaking across
   t.after(() => db.close());
   const hidden = guildItemChangelog(db, "guild");
   assert.match(hidden, /new \*Legendary\* item: \*\*\?\?\?\*\*/);
-  const acquired = addItemToInventory(db, "guild", "player", "threadbreaker");
+  const acquired = addItemToInventory(
+    db,
+    "guild",
+    "player",
+    "dead_mans_switch",
+  );
   decrementItemCharge(db, acquired.item.id);
-  assert.match(guildItemChangelog(db, "guild"), /\*\*Threadbreaker\*\*/);
-  assert.doesNotMatch(guildItemChangelog(db, "other"), /Threadbreaker/);
+  assert.match(guildItemChangelog(db, "guild"), /\*\*Dead Man's Switch\*\*/);
+  assert.doesNotMatch(guildItemChangelog(db, "other"), /Dead Man's Switch/);
 });
 
 test("large future release stays within a text-display budget without losing counts", () => {

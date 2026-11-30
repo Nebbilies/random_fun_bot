@@ -27,6 +27,7 @@ import {
   recoverVaultSessions,
 } from "../lib/vaultRuntime.js";
 import { recoverItemActionRuntime } from "../lib/itemActionRuntime.js";
+import { restoreOwnershipItemMembers } from "../lib/ownershipItemMembers.js";
 import { cleanupExpiredItems } from "../lib/itemExpiryCleanup.js";
 import { recoverBinocularsUses } from "../lib/binocularsUse.js";
 import { recoverSelectedAffectionRewards } from "../lib/affectionRewards.js";
@@ -179,6 +180,7 @@ export async function prepareGameRuntime({
   runRecovery = runGameRecovery,
 }) {
   finishDiscordLogin?.();
+  await restoreOwnershipItemMembers(yoshiko.catalogDb, yoshiko.client);
   await runSeasonWork({
     db: yoshiko.catalogDb,
     client: yoshiko.client,
