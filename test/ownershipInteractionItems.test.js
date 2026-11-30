@@ -9,7 +9,12 @@ import {
   isCharacterLocked,
   getInventory,
 } from "../lib/itemStorage.js";
-import { createItemAction, activateItemAction } from "../lib/itemActions.js";
+import {
+  createItemAction,
+  activateItemAction,
+  confirmHostageDelivery,
+  resolveHostage,
+} from "../lib/itemActions.js";
 import { getClaimStatus } from "../features/rolls/rollAllowanceService.js";
 import { marryCharacter, getMarriage } from "../lib/characterMarriage.js";
 import { getVaultSessionByCommand } from "../lib/vaultSessions.js";
@@ -24,6 +29,7 @@ import { getConfigView, saveConfigSection } from "../lib/gameConfig.js";
 import { confirmSoulmate } from "../lib/characterAffection.js";
 import { claimRoll, publishRoll, reserveRoll } from "../lib/characterRolls.js";
 import { getItemAction } from "../lib/itemActionStorage.js";
+import { isCharacterReserved } from "../lib/characterAvailability.js";
 import { inspectCatalogRuntimeRestart } from "../lib/catalogRuntimeRecovery.js";
 import { publishOwnershipOffer } from "../lib/ownershipOfferRuntime.js";
 import { Collection } from "discord.js";
@@ -240,6 +246,72 @@ test("Switch blocks repeated attacks throughout its duration and leaves other de
     db.close();
   }
 });
+
+for (const scenario of ["manual divorce", "timeout divorce", "safe gamble"]) {
+  test(`Hostage ${scenario} with a Switch armed after the challenge opens`, () => {
+    const db = openCatalog(":memory:");
+    try {
+      const now = Date.now();
+      const [own, victim, retaliationTarget] = stakes(db, [
+        [1, 100, "101"],
+        [2, 110, "202"],
+        [3, 120, "101"],
+      ]);
+      const note = activate(
+        db,
+        "hostage_note",
+        "101",
+        { own, targets: [victim] },
+        () => 0,
+        now,
+      );
+      assert.equal(note.status, "awaiting_delivery");
+      assert.equal(confirmHostageDelivery(db, note.action.id, "11", now), true);
+      assert.equal(
+        activate(db, "dead_mans_switch", "202", {}, () => 0, now + 1).status,
+        "resolved",
+      );
+      const timeout = scenario === "timeout divorce";
+      const lethal = scenario !== "safe gamble";
+      const request = {
+        guildId: "1",
+        actionId: note.action.id,
+        userId: "202",
+        choice: "gamble",
+        timeout,
+        now: timeout ? getItemAction(db, note.action.id).deadline_at : now + 2,
+        random: () => (lethal ? 0 : 0.999),
+      };
+      const result = resolveHostage(db, request);
+      assert.equal(getMarriage(db, "1", victim.characterId)?.ownerId, "202");
+      assert.equal(getMarriage(db, "1", own.characterId)?.ownerId, "101");
+      assert.equal(
+        getMarriage(db, "1", retaliationTarget.characterId)?.ownerId,
+        lethal ? undefined : "101",
+      );
+      assert.equal(result.status, "resolved");
+      assert.equal(result.blockedBy, lethal ? "dead_mans_switch" : undefined);
+      assert.equal(result.loser, null);
+      assert.equal(isCharacterReserved(db, "1", own.characterId), false);
+      assert.equal(isCharacterReserved(db, "1", victim.characterId), false);
+      assert.equal(getInventory(db, "1", "101", request.now).length, 0);
+      assert.ok(
+        getActiveBuffs(db, "1", "202", request.now).some(
+          ({ buff_id }) => buff_id === "dead_mans_switch",
+        ),
+      );
+      assert.deepEqual(
+        resolveHostage(db, {
+          ...request,
+          random: () => assert.fail("Settled Gamble rerolled"),
+        }),
+        JSON.parse(JSON.stringify(result)),
+      );
+    } finally {
+      db.close();
+    }
+  });
+}
 
 test("Kaimetsu ignores Switch and leaves it active for later attacks", () => {
   const db = openCatalog(":memory:");
