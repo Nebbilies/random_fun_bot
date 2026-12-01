@@ -59,6 +59,39 @@ test("invalid restart state prevents handler registration and login", async (t) 
   assert.equal(client.eventNames().length, 0);
 });
 
+test("a failed Discord login rejects startup and records the safe error code", async (t) => {
+  const db = openCatalog(":memory:");
+  t.after(() => db.close());
+  const records = [];
+  const client = Object.assign(new EventEmitter(), {
+    async login() {
+      throw Object.assign(new Error("sensitive request details"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      });
+    },
+  });
+  await assert.rejects(
+    startBot(
+      { token: "test-token" },
+      {
+        client,
+        openCatalog: () => db,
+        startupObserver: createRecoveryObserver({
+          log: (line) => records.push(JSON.parse(line)),
+        }),
+      },
+    ),
+    {
+      message: 'Discord login failed: {"code":"UND_ERR_CONNECT_TIMEOUT"}',
+    },
+  );
+  const failures = records.filter((record) => record.event === "stage-failure");
+  assert.deepEqual(
+    failures.map(({ stage, error }) => ({ stage, error })),
+    [{ stage: "discord-login", error: { code: "UND_ERR_CONNECT_TIMEOUT" } }],
+  );
+});
+
 test("normal bot boot scans affection once and validates restart in the catalog read snapshot", async () => {
   const directory = mkdtempSync(join(tmpdir(), "bot-bootstrap-"));
   const path = join(directory, "game.sqlite");

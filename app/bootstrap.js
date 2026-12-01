@@ -182,10 +182,14 @@ export async function startBot(config, options = {}) {
   );
   registerUtilityCommands(yoshiko);
   finishDiscordLogin = startup.begin("discord-login");
-  client.login(config.token).catch((error) => {
+  try {
+    await client.login(config.token);
+  } catch (error) {
     finishDiscordLogin(error);
-    console.error("Discord login failed:", recoveryError(error));
-  });
+    throw new Error(
+      `Discord login failed: ${JSON.stringify(recoveryError(error))}`,
+    );
+  }
   return yoshiko;
 }
 /** @param {any} context */
