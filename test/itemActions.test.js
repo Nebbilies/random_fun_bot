@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openCatalog } from "../lib/catalogDb.js";
 import { addItemToInventory, getInventory } from "../lib/itemStorage.js";
-import { getItemsInTier } from "../lib/itemRoster.js";
+import { getItemsInTier, ITEM_TIERS } from "../lib/itemRoster.js";
+import { publishAlchemistReveal } from "../lib/itemActionRuntime.js";
+import { getItemAction } from "../lib/itemActionStorage.js";
 import {
   createItemAction,
   activateItemAction,
@@ -681,13 +683,13 @@ test("Severed Fate divorces its target without an owned contribution", () => {
   }
 });
 
-test("Alchemist confirmation consumes exact entries once and awards one item", () => {
+test("Alchemist consumes mixed tiers once and resumes the named reveal after two three-second beats", async () => {
   const db = openCatalog(":memory:");
   try {
     const grant = (id) => addItemToInventory(db, "1", "101", id).item.id;
     const source = grant("alchemist");
     const common = getItemsInTier("common")[0].id;
-    const costs = [grant(common), grant(common), grant(common)];
+    const costs = [grant(common), grant("mirror_shield"), grant("master_key")];
     const action = createItemAction(db, {
       guildId: "1",
       actorId: "101",
@@ -705,6 +707,10 @@ test("Alchemist confirmation consumes exact entries once and awards one item", (
       random: () => 0,
     });
     assert.equal(result.status, "resolved");
+    assert.equal(
+      getItemsInTier("rare").some(({ id }) => id === result.rewardId),
+      true,
+    );
     const inventory = getInventory(db, "1", "101", 1001);
     assert.equal(inventory.length, 1);
     assert.equal(costs.includes(inventory[0].id), false);
@@ -718,6 +724,54 @@ test("Alchemist confirmation consumes exact entries once and awards one item", (
       },
     });
     assert.deepEqual(getInventory(db, "1", "101", 1002), inventory);
+    const saved = getItemAction(db, action.id);
+    let now = 1001;
+    let offline = true;
+    const events = [];
+    const message = {
+      id: "reveal",
+      async edit(data) {
+        if (offline && data.embeds[0].title === result.rewardName)
+          throw Error("offline");
+        events.push(data.embeds[0]);
+        return this;
+      },
+    };
+    const channel = {
+      messages: { fetch: async () => message },
+      async send(data) {
+        events.push(data.embeds[0]);
+        return message;
+      },
+    };
+    const client = { channels: { fetch: async () => channel } };
+    const options = {
+      now: () => now,
+      wait: async (ms) => {
+        assert.equal(ms, 3000);
+        events.push(ms);
+        now += ms;
+      },
+    };
+    await assert.rejects(
+      publishAlchemistReveal(db, saved, client, options),
+      /offline/,
+    );
+    assert.deepEqual(events, [
+      { title: "Alchemist", description: "Transmuting…" },
+      3000,
+      {
+        title: "Alchemist",
+        description: "A Rare item is transmuted....",
+        color: ITEM_TIERS.rare.color,
+      },
+      3000,
+    ]);
+    offline = false;
+    await publishAlchemistReveal(db, saved, client, options);
+    assert.equal(events.length, 5);
+    assert.equal(events[4].title, result.rewardName);
+    assert.deepEqual(getInventory(db, "1", "101", now), inventory);
   } finally {
     db.close();
   }

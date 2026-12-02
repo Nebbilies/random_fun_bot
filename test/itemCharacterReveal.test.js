@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openCatalog } from "../lib/catalogDb.js";
 import {
+  immediateActionCards,
+  itemCharacterResult,
+} from "../lib/itemCharacterPresentation.js";
+import {
   characterRevealPlan,
   publishItemCharacterReveal,
 } from "../lib/itemCharacterReveal.js";
@@ -53,6 +57,34 @@ for (const kind of ["chaos_exchange", "pickpockets_hook", "wish_upon_a_star"])
     assert.match(f.events[4], /Secret Reward/);
     assert.equal(f.action.selections._ui.itemRevealStep, 3);
   });
+test("Pickpocket's Hook reveal credits the Inheritance recipient", async (t) => {
+  const f = fixture(t, "pickpockets_hook");
+  Object.assign(f.action.result, {
+    inherited: true,
+    recipientId: "303",
+    message: "Secret Reward passed to <@303> through Inheritance.",
+  });
+  await publishItemCharacterReveal(f);
+  assert.doesNotMatch(f.events[2], /has stolen|Secret Reward|<@303>/);
+  assert.match(f.events[4], /Passed to <@303> through Inheritance/);
+  assert.doesNotMatch(f.events[4], /Married by <@101>/);
+});
+
+test("Aegis shows the portrait, owner and committed expiry in one immediate card", (t) => {
+  const { db, action } = fixture(t, "aegis_of_fidelity");
+  db.exec(
+    "UPDATE characters SET image_url='https://example.com/portrait.png' WHERE id=1",
+  );
+  action.result.protectedUntil = 95623;
+  assert.equal(characterRevealPlan(action), null);
+  const cards = immediateActionCards(action);
+  assert.equal(cards.length, 1);
+  const encoded = JSON.stringify(itemCharacterResult(db, { cards }));
+  assert.match(encoded, /portrait\.png/);
+  assert.match(encoded, /<@101>/);
+  assert.match(encoded, /<t:95:F>/);
+});
+
 test("failed final card resumes without rerolling or repeating teaser", async (t) => {
   const f = fixture(t);
   const edit = f.message.edit;

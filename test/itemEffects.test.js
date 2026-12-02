@@ -91,6 +91,7 @@ test("Pickpockets Hook steals character unless Mirror Shield blocks it", () => {
   const blockedRes = usePickpocketsHook(db, guildId, attackerId, victimId);
   assert.equal(blockedRes.blocked, true);
   assert.equal(blockedRes.blockedBy, "mirror_shield");
+  assert.match(blockedRes.message, /Pickpocket.*Hook.*Shield charge was spent/);
   // Character remains with victim
   assert.equal(getMarriage(db, guildId, 10).ownerId, victimId);
   // Mirror shield is now consumed

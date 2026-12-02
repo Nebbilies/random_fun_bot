@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openCatalog } from "../lib/catalogDb.js";
+import { kaimetsuRecap } from "../lib/kaimetsuRecap.js";
 import {
   addItemToInventory,
   getInventory,
@@ -78,6 +79,43 @@ function escape(db, row, message = "999") {
   );
 }
 
+test("Kaimetsu sorts each owner's divorces by rank and paginates the same recap", () => {
+  const action = {
+    id: "recap",
+    result: {
+      message: "53 divorces across 2 owners.",
+      divorced: [
+        { ownerId: "101", name: "Without a rank", rank: null },
+        { ownerId: "101", name: "Rank twenty", rank: 20 },
+        { ownerId: "101", name: "Rank three", rank: 3 },
+        ...Array.from({ length: 50 }, (_, i) => ({
+          ownerId: "202",
+          name: `Character ${i} ${"x".repeat(140)}`,
+          rank: i + 1,
+        })),
+      ],
+    },
+  };
+  const first = kaimetsuRecap(action, 0);
+  const firstText = first.components[0].toJSON().content;
+  assert.match(
+    firstText,
+    /### <@101>\n#3 Rank three\n#20 Rank twenty\nUnranked Without a rank\n\n### <@202>/,
+  );
+  const second = kaimetsuRecap(action, 1);
+  assert.match(
+    second.components[0].toJSON().content,
+    /53 divorces across 2 owners\.\n\n### <@202>/,
+  );
+  assert.match(JSON.stringify(first), /item:recap:kaimetsu-page-1/);
+  assert.doesNotMatch(firstText, /·/);
+  const combined = [firstText];
+  for (let page = 1, data; (data = kaimetsuRecap(action, page)); page++)
+    combined.push(data.components[0].toJSON().content);
+  assert.equal(combined.join("\n").match(/Character \d+/g).length, 50);
+  assert.ok(combined.every((page) => page.length < 4000));
+});
+
 test("Kaimetsu uses current stored guild pools, floor half, soulbind only, and uniform no-replacement selection", (t) => {
   const db = setup(t);
   const a = action(db);
@@ -96,6 +134,16 @@ test("Kaimetsu uses current stored guild pools, floor half, soulbind only, and u
   const result = activate(db, a);
   assert.equal(result.totalDivorced, 5);
   assert.equal(result.affectedOwners, 2);
+  assert.deepEqual(
+    result.divorced.map(({ ownerId, name, rank }) => [ownerId, name, rank]),
+    [
+      ["101", "C3", 3],
+      ["101", "C4", 4],
+      ["101", "C5", 5],
+      ["101", "C6", 6],
+      ["909", "C11", 11],
+    ],
+  );
   for (const id of [3, 4, 5, 6, 11])
     assert.equal(getMarriage(db, "1", id), null);
   for (const id of [1, 2, 7, 8, 9, 10, 12, 13, 14])

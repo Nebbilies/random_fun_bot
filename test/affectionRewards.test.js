@@ -37,8 +37,10 @@ import {
 } from "../lib/mysteryConsolation.js";
 import {
   recoverVaultRewards,
+  publishVaultRewards,
   onVaultInteraction,
 } from "../lib/vaultRuntime.js";
+import { getLegacyItemReveal } from "../lib/legacyItemReveal.js";
 import {
   activateLens,
   refundUnpresentedLens,
@@ -378,6 +380,105 @@ test("vault Favor then Echo use captured benefits and independent copies; overfl
     300,
   );
   assert.equal(inspectAffectionRewards(db).blockers.length, 0);
+});
+
+test("Gamble recovery finds an ambiguously posted Staked embed and gates the Echo until the result", async (t) => {
+  const db = fixture(t);
+  const guildId = "1",
+    userId = "2",
+    channelId = "20";
+  let now = 200;
+  addItemToInventory(db, guildId, userId, "double_or_nothing", 1, { now });
+  const session = reservePaidVaultSession(db, {
+    guildId,
+    userId,
+    channelId,
+    now,
+  });
+  const { vaultId } = session;
+  const outcome = drawVaultSessionOutcome(session, () => 0);
+  assert.equal(
+    revealVaultReward(db, { vaultId, guildId, userId, channelId, outcome, now })
+      .state,
+    "decision",
+  );
+  const originals = [
+    {
+      id: "30",
+      channelId,
+      components: [],
+      async edit() {
+        throw Error("must not replace original");
+      },
+    },
+  ];
+  const channel = {
+    messages: {
+      fetch: async (request) =>
+        request.limit
+          ? originals
+          : originals.find((entry) => entry.id === request.message),
+    },
+    async send(data) {
+      const post = {
+        id: String(30 + originals.length),
+        embeds: data.embeds,
+        reference: { messageId: data.reply?.messageReference },
+        async edit(next) {
+          this.embeds = next.embeds;
+          return this;
+        },
+      };
+      originals.push(post);
+      if (data.embeds?.[0]?.title === "Staked")
+        throw Error("send acknowledgement lost");
+      return post;
+    },
+  };
+  const client = { channels: { fetch: async () => channel } };
+  bindVaultRewardMessage(db, vaultId, channelId, "30");
+  await assert.rejects(
+    onVaultInteraction(
+      db,
+      {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+        customId: `vault:${vaultId}:gamble`,
+        guildId,
+        channelId,
+        channel,
+        user: { id: userId },
+        message: originals[0],
+        update: async () => {},
+      },
+      { now: () => now, random: () => 0 },
+    ),
+    /send acknowledgement lost/,
+  );
+  const echo = getVaultReward(
+    db,
+    db.prepare("SELECT reward_id FROM reward_copies WHERE ordinal=1").get()
+      .reward_id,
+  );
+  assert.equal(getLegacyItemReveal(db, "gamble", vaultId).message_id, null);
+  await publishVaultRewards(db, client, [echo], { now: () => now });
+  assert.equal(originals.length, 2);
+  assert.equal(originals[1].embeds[0].title, "Staked");
+  await recoverVaultRewards(db, client, {
+    now: () => {
+      const time = now;
+      now += 3000;
+      return time;
+    },
+  });
+  assert.equal(getVaultReward(db, vaultId).messageId, originals[1].id);
+  assert.equal(
+    originals[1].embeds[0].title,
+    getVaultReward(db, vaultId).reward.item.name,
+  );
+  await publishVaultRewards(db, client, [echo], { now: () => now });
+  assert.equal(originals.length, 3);
+  assert.equal(getVaultReward(db, echo.vaultId).messageId, originals[2].id);
 });
 
 test("missing old vault capture stays unmodified; a new lost gamble has no copies", (t) => {
