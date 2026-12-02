@@ -188,7 +188,7 @@ test("resolved action descriptions follow configured costs and rank bounds", (t)
   });
   assert.match(
     getResolvedItemDefinition(db, "1", "alchemist").description,
-    /4 Common inventory items/,
+    /4 distinct inventory entries of any tier/,
   );
   assert.match(
     getResolvedItemDefinition(db, "1", "chaos_exchange").description,

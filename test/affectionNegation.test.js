@@ -62,6 +62,39 @@ function fixture(t, defenderTotal = 2100) {
 const charge = (db, id) =>
   db.prepare("SELECT charges FROM user_inventory WHERE id=?").get(id)
     ?.charges ?? 0;
+for (const conserved of [true, false])
+  test(`Mirror Shield reports its own charge ${conserved ? "conservation" : "debit"} independently of Master Key`, (t) => {
+    const x = fixture(t);
+    const source = addItemToInventory(x.db, "1", "101", "master_key", 1, {
+      now: 100,
+    }).item;
+    const draws = [0.99, conserved ? 0 : 0.99, conserved ? 0.99 : 0][
+      Symbol.iterator
+    ]();
+    const result = executeItemUseById(
+      x.db,
+      "1",
+      "101",
+      source.id,
+      ["202", "Character 2"],
+      {
+        channelId: "10",
+        commandMessageId: "shield-payment",
+        now: 100,
+        random: () => draws.next().value,
+      },
+    );
+    assert.equal(result.blockedBy, "mirror_shield");
+    assert.equal(result.conserved, !conserved);
+    assert.equal(charge(x.db, x.shield.id), conserved ? 2 : 1);
+    assert.match(
+      result.message,
+      conserved
+        ? /Item Conservation saved the Shield charge/
+        : /One Shield charge was spent/,
+    );
+    assert.match(result.message, /blocked \*\*Master Key\*\*/);
+  });
 function unchanged(x) {
   assert.equal(x.db.prepare("SELECT count(*) n FROM marriages").get().n, 3);
   assert.equal(charge(x.db, x.shield.id), 2);

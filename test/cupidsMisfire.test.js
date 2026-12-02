@@ -526,7 +526,10 @@ test("Shield-blocked notice is above escape, deduplicates initial owner mentions
     { ...r.cupidsMisfire, ping: true },
   );
   assert.deepEqual(card.allowedMentions.users, ["202"]);
-  assert.match(card.components[0].toJSON().content, /Misfire blocked/);
+  assert.match(
+    card.components[0].toJSON().content,
+    /Mirror Shield.*blocked.*Cupid's Misfire.*Shield charge was spent/,
+  );
   assert.match(card.components[1].toJSON().content, /tries to leave/);
   const edit = rollCard(
     r.character,
@@ -537,5 +540,5 @@ test("Shield-blocked notice is above escape, deduplicates initial owner mentions
     r.cupidsMisfire,
   );
   assert.deepEqual(edit.allowedMentions.users, []);
-  assert.match(JSON.stringify(edit), /Misfire blocked/);
+  assert.match(JSON.stringify(edit), /Mirror Shield.*blocked.*Cupid's Misfire/);
 });
