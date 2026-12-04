@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openCatalog } from "../lib/catalogDb.js";
 import { ensureMainFranchiseTable } from "./helpers/mainFranchiseTable.js";
+import { executeItemUseById } from "../lib/itemActivation.js";
 import {
   useHourglassOfHaste,
   useLoveLetter,
@@ -12,12 +13,57 @@ import {
   useWishUponAStar,
 } from "../lib/itemEffects.js";
 import {
+  addCharacterLock,
   addItemToInventory,
   getInventory,
   getInventoryCapacity,
   isCharacterLocked,
 } from "../lib/itemStorage.js";
 import { marryCharacter, getMarriage } from "../lib/characterMarriage.js";
+
+for (const lockType of ["theft_cooldown", "soulbind"])
+  test(`Master Key keeps its charge when blocked by ${lockType}`, (t) => {
+    const db = openCatalog(":memory:");
+    t.after(() => db.close());
+    const guildId = "1001",
+      attackerId = "3001",
+      targetId = "3002";
+    const now = 1000,
+      expiresAt = 2000;
+    db.exec(
+      "INSERT INTO characters(id, rank, favourites, name_full) VALUES (1, 5, 10, 'Target')",
+    );
+    marryCharacter(db, guildId, 1, targetId, now);
+    addCharacterLock(db, guildId, 1, lockType, expiresAt);
+    const source = addItemToInventory(
+      db,
+      guildId,
+      attackerId,
+      "master_key",
+      1,
+      { now },
+    ).item;
+    const use = (time, commandMessageId) =>
+      executeItemUseById(
+        db,
+        guildId,
+        attackerId,
+        source.id,
+        [targetId, "Target"],
+        { channelId: "2001", now: time, commandMessageId, random: () => 0.99 },
+      );
+
+    const blocked = use(expiresAt - 1, "4001");
+    assert.equal(blocked.blockedBy, lockType);
+    assert.equal(getMarriage(db, guildId, 1).ownerId, targetId);
+    assert.deepEqual(getInventory(db, guildId, attackerId, expiresAt - 1), [
+      source,
+    ]);
+    const unlocked = use(expiresAt, "4002");
+    assert.equal(unlocked.success, true);
+    assert.equal(getMarriage(db, guildId, 1).ownerId, attackerId);
+    assert.deepEqual(getInventory(db, guildId, attackerId, expiresAt), []);
+  });
 
 test("Hourglass of Haste resets roll allowance", () => {
   const db = openCatalog(":memory:");
