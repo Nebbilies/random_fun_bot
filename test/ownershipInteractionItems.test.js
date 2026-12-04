@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openCatalog } from "../lib/catalogDb.js";
-import { getResolvedItemDefinition } from "../lib/itemRoster.js";
+import { ALL_ITEMS } from "../lib/items/index.js";
+import { ownershipInteractionItems } from "../lib/items/ownershipInteractions.js";
+import { ACTION_ITEMS } from "../lib/itemActions.js";
+import {
+  getItemDefinition,
+  getResolvedItemDefinition,
+} from "../lib/itemRoster.js";
 import {
   addItemToInventory,
   addActiveBuff,
@@ -79,6 +85,33 @@ function activate(
     now,
   });
 }
+
+test("the ownership registry supplies the original ordered roster and activation routes", () => {
+  const ids = [
+    "rivals_wager",
+    "soulmates_sacrifice",
+    "broken_hourglass",
+    "bounty_board",
+    "public_auction",
+    "rescue_contract",
+    "inheritance",
+    "wedding_crasher",
+    "dead_mans_switch",
+  ];
+  assert.deepEqual(
+    ownershipInteractionItems.map(({ id }) => id),
+    ids,
+  );
+  assert.deepEqual(
+    ALL_ITEMS.filter(({ id }) => ids.includes(id)).map(({ id }) => id),
+    ids,
+  );
+  for (const item of ownershipInteractionItems) {
+    assert.equal(getItemDefinition(item.id), item);
+    assert.equal(typeof item.activate, "function");
+    assert.ok(ACTION_ITEMS.has(item.id));
+  }
+});
 
 function stakes(db, entries) {
   return entries.map(([characterId, rank, ownerId]) => {

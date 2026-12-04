@@ -1,14 +1,17 @@
 import {
-  applyOwnershipLoss,
-  interceptWithSwitch,
-  retaliateOwnershipItem,
-  takeWeddingCrasher,
-} from "../../lib/ownershipItemEffects.js";
+  activeEffect,
+  consumeEffect,
+} from "../../lib/ownershipEffectStorage.js";
 import {
   enqueueOwnershipAnnouncement,
   retaliationReveal,
 } from "../../lib/ownershipAnnouncements.js";
-import { escapeMarkdown } from "discord.js";
+import {
+  applyOwnershipLoss,
+  interceptWithSwitch,
+  retaliateOwnershipItem,
+} from "../../lib/ownershipItemEffects.js";
+import { crashWeddingClaim } from "../../lib/items/weddingCrasher.js";
 import { transaction } from "../../lib/catalogDb.js";
 import { getGameConfig } from "../../lib/gameConfig.js";
 import { withOwnershipOperationClock } from "../../lib/characterOwnershipHistory.js";
@@ -392,48 +395,30 @@ export function claimRollInTransaction(
         consumeBuffRoll(db, tokenBuff.id);
       }
     };
-    const ordinary =
-      !roll.mysterySessionId && !roll.escapeMarriageId && !terms.ownAppearance;
-    const rollerId = ordinary
-      ? (terms.ordinaryRollerId ??
-        (hasRollDelivery(db) ? readOrdinaryRoller(db, roll.id) : null))
-      : null;
-    if (
-      rollerId &&
-      rollerId !== userId &&
-      takeWeddingCrasher(db, guildId, rollerId, now)
-    ) {
-      spendClaim(false);
-      const retaliation = retaliateOwnershipItem(
-        db,
-        {
-          guildId,
-          channelId,
-          attackerId: userId,
-          sourceKey: `wedding:${roll.id}:${userId}`,
-          now,
-          random,
-          isMember,
-        },
-        rollerId,
-      );
-      const outcome = {
-        status: "wedding_crashed",
-        rollId: roll.id,
-        retaliation,
-        announcementId: enqueueOwnershipAnnouncement(
-          db,
-          `wedding:${roll.id}:${userId}`,
-          { guildId, channelId, sourceKey: roll.id, actorId: userId, now },
-          [
-            {
-              title: "Wedding Crasher struck!",
-              message: `<@${userId}>'s claim was spent. **${escapeMarkdown(roll.characterName ?? "The character")}** is still available. The reception isn't over yet…`,
-            },
-            retaliationReveal(retaliation),
-          ],
-        ),
-      };
+    const outcome = crashWeddingClaim(
+      db,
+      roll,
+      terms,
+      {
+        guildId,
+        channelId,
+        userId,
+        now,
+        random,
+        isMember,
+        spendClaim,
+        readRoller: () =>
+          hasRollDelivery(db) ? readOrdinaryRoller(db, roll.id) : null,
+      },
+      {
+        activeEffect,
+        consumeEffect,
+        enqueueOwnershipAnnouncement,
+        retaliationReveal,
+        retaliateOwnershipItem,
+      },
+    );
+    if (outcome) {
       terms.weddingCrasher = { ...terms.weddingCrasher, [userId]: outcome };
       db.prepare("UPDATE character_rolls SET rules_json=? WHERE id=?").run(
         JSON.stringify(terms),
