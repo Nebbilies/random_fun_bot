@@ -51,10 +51,28 @@ import {
 import { Collection } from "discord.js";
 import { executeItemUseById } from "../lib/itemActivation.js";
 import { immediateActionCards } from "../lib/itemCharacterPresentation.js";
+import { installWeeklyEventSchema } from "../lib/weeklyEventSchema.js";
+import {
+  setWeeklyControls,
+  weeklyView,
+} from "../features/weeklyEvents/weeklyEvents.js";
 import {
   isOwnershipItemMember,
   restoreOwnershipItemMembers,
 } from "../lib/ownershipItemMembers.js";
+
+const heartHeistStart = Date.parse("2026-11-28T17:00:00Z");
+
+function enableHeartHeist(db) {
+  installWeeklyEventSchema(db);
+  setWeeklyControls(db, {
+    guildId: "1",
+    enabled: true,
+    channelId: "10",
+    nextTheme: "steals",
+    now: heartHeistStart - 1,
+  });
+}
 
 function activate(
   db,
@@ -370,7 +388,8 @@ for (const hasVictim of [true, false]) {
   test(`Switch sends the trigger before the delayed ${hasVictim ? "portrait" : "no-victim text"}`, async (t) => {
     const db = openCatalog(":memory:");
     t.after(() => db.close());
-    let now = Date.now();
+    enableHeartHeist(db);
+    let now = heartHeistStart;
     const [target] = stakes(db, [
       [1, 100, "202"],
       ...(hasVictim ? [[2, 90, "101"]] : []),
@@ -390,6 +409,8 @@ for (const hasVictim of [true, false]) {
     assert.equal(outcome.blockedBy, "dead_mans_switch");
     assert.equal(getMarriage(db, "1", 1).ownerId, "202");
     assert.equal(getMarriage(db, "1", 2), null);
+    assert.equal(weeklyView(db, "1", "202", now).score, Number(hasVictim));
+    assert.equal(weeklyView(db, "1", "101", now).score, 0);
     const { client, messages } = announcementChannel();
     await deliverOwnershipAnnouncement(db, client, outcome.announcementId, {
       now: () => now,
@@ -696,6 +717,43 @@ test("Inheritance redirects hostile divorce, reserves one vault, and announces t
   }
 });
 
+test("Switch scores an inherited retaliation but a shielded retaliation earns zero", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  installEmptyFinalCatalog(db);
+  enableHeartHeist(db);
+  const now = heartHeistStart;
+  const [target, victim] = stakes(db, [
+    [randomUUID(), 100, "202"],
+    [randomUUID(), 110, "101"],
+  ]);
+  assert.equal(
+    activate(
+      db,
+      "inheritance",
+      "101",
+      { own: victim, recipientId: "303" },
+      () => 0,
+      now,
+    ).status,
+    "resolved",
+  );
+  activate(db, "dead_mans_switch", "202", {}, () => 0, now);
+  addItemToInventory(db, "1", "101", "mirror_shield", 1, { now });
+  const attack = (time) =>
+    activate(db, "severed_fate", "101", { targets: [target] }, () => 0, time);
+
+  assert.match(
+    attack(now + 1).retaliation.message,
+    /\*\*Mirror Shield\*\* blocked/,
+  );
+  assert.equal(weeklyView(db, "1", "202", now + 1).score, 0);
+  assert.equal(attack(now + 2).retaliation.inherited, true);
+  assert.equal(getMarriage(db, "1", victim.characterId).ownerId, "303");
+  assert.equal(weeklyView(db, "1", "202", now + 2).score, 1);
+  assert.equal(weeklyView(db, "1", "303", now + 2).score, 0);
+});
+
 test("Switch blocks repeated attacks throughout its duration and leaves other defenses intact", () => {
   const db = openCatalog(":memory:");
   try {
@@ -900,7 +958,8 @@ for (const payment of [
   test(`Wedding Crasher spends ${payment} once and leaves the roll open`, async () => {
     const db = openCatalog(":memory:");
     try {
-      const now = 1_800_003_600_000;
+      enableHeartHeist(db);
+      const now = heartHeistStart + 3_600_000;
       stakes(db, [[2, 100, "202"]]);
       db.exec(
         "INSERT INTO characters(id,rank,favourites,name_full,gender) VALUES(1,1,1,'Roll','female')",
@@ -964,6 +1023,8 @@ for (const payment of [
       assert.equal(replay.announcementId, outcome.announcementId);
       assert.equal(getMarriage(db, "1", 1), null);
       assert.equal(getMarriage(db, "1", 2), null);
+      assert.equal(weeklyView(db, "1", "101", claim.now).score, 1);
+      assert.equal(weeklyView(db, "1", "202", claim.now).score, 0);
       if (payment === "normal") {
         db.prepare("UPDATE characters SET image_url=? WHERE id=2").run(
           "https://example.com/crasher.png",
