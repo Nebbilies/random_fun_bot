@@ -50,6 +50,7 @@ import {
   settleWeeklyContest,
   weeklyView,
   weeklyPrize,
+  weeklyExtraCharges,
   tryWeeklyClaimReset,
 } from "../features/weeklyEvents/weeklyEvents.js";
 
@@ -596,6 +597,9 @@ test("forced divorce scores once and an earned extra charge survives overflow pa
   advanceWeeklyContest(db, "1", sunday + week);
   settleWeeklyContest(db, opening.id, new Set(["10"]));
   const time = sunday + 2 * week - 1;
+  for (const itemId of ["rivals_wager", "rescue_contract"]) {
+    assert.equal(weeklyExtraCharges(db, "1", "10", itemId, time), 1);
+  }
   for (let i = 0; i < 5; i++)
     addItemToInventory(db, "1", "10", "four_leaf_clover", 1, { now: time });
   const reward = revealVaultReward(db, {
