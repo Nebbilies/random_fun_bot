@@ -1,4 +1,4 @@
-import { onRollReaction } from "../../lib/characterRollRuntime.js";
+import { onRollReaction } from "../../features/rolls/characterRollRuntime.js";
 /** @param {any} options */
 export function createReactionHandler({ yoshiko, isReady }) {
   return (reaction, user) => {

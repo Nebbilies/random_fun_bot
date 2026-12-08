@@ -1,5 +1,5 @@
 import { MessageFlags, RESTJSONErrorCodes } from "discord.js";
-import { onRollReport } from "../../lib/characterRollRuntime.js";
+import { onRollReport } from "../../features/rolls/characterRollRuntime.js";
 import { onMysteryButton } from "../../lib/mysteryRuntime.js";
 import { onVaultInteraction } from "../../lib/vaultRuntime.js";
 import { onItemActionInteraction } from "../../lib/itemActionRuntime.js";
