@@ -22,6 +22,38 @@ import { run as mu } from "../commands/mu.js";
 import { run as ru } from "../commands/ru.js";
 import { run as daily } from "../commands/daily.js";
 
+test("the shared roll card renderer builds a card through both import paths", async () => {
+  const { rollCard: sharedRollCard } =
+    await import("../features/rolls/rollPresentation.js");
+  assert.equal(rollCard, sharedRollCard);
+  const card = sharedRollCard({ name_full: "Hero", rank: 1 }, null, 6);
+  assert.match(JSON.stringify(card.components), /6 rolls left/);
+  assert.match(JSON.stringify(card.components), /roll:gender-report/);
+});
+
+test("roll module import paths share the same public exports", async () => {
+  const pairs = [
+    [
+      await import("../features/rolls/characterRollRuntime.js"),
+      await import("../lib/characterRollRuntime.js"),
+    ],
+    [
+      await import("../features/rolls/rollDelivery.js"),
+      await import("../lib/rollDelivery.js"),
+    ],
+    [
+      await import("../features/rolls/rollCandidatePools.js"),
+      await import("../lib/rollCandidatePools.js"),
+    ],
+  ];
+  for (const [current, legacy] of pairs) {
+    assert.deepEqual(Object.keys(current), Object.keys(legacy));
+    for (const [name, value] of Object.entries(legacy)) {
+      assert.equal(current[name], value, name);
+    }
+  }
+});
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "roll-command-"));
   const db = openCatalog(join(dir, "catalog.sqlite"));

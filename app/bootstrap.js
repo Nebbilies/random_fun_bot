@@ -15,8 +15,8 @@ import {
   recoverRollRuntime,
   recoverForcedEscapes,
   recoverOpenEscapes,
-} from "../lib/characterRollRuntime.js";
-import { recoverPendingRollDeliveries } from "../lib/rollDelivery.js";
+} from "../features/rolls/characterRollRuntime.js";
+import { recoverPendingRollDeliveries } from "../features/rolls/rollDelivery.js";
 import {
   cancelMysteryRuntime,
   recoverMysteryRuntime,
