@@ -6,6 +6,9 @@ import { openCatalog } from "../lib/catalogDb.js";
 import { ensureMainFranchiseTable } from "./helpers/mainFranchiseTable.js";
 import { addItemToInventory, getInventory } from "../lib/itemStorage.js";
 import { getItemAction } from "../lib/itemActionStorage.js";
+import { adaptCharacterSnapshot } from "../lib/characterIdentitySnapshots.js";
+import { executeItemUse } from "../lib/itemActivation.js";
+import { run as useCommand } from "../commands/use.js";
 import { isCharacterReserved } from "../lib/characterAvailability.js";
 import {
   activateItemAction,
@@ -1341,6 +1344,134 @@ function franchiseFixture(f) {
     )
     .run();
 }
+function wishFranchiseFixture(f) {
+  ensureMainFranchiseTable(f.db);
+  f.db.exec(`
+    INSERT INTO franchises(id,display_name,created_at) VALUES
+      (1,'The Fated Magical Princess: Who Made Me a Princess','now'),
+      (2,'Fate/Zero','now'), (3,'Frieren','now'), (4,'Unrelated','now');
+    INSERT INTO characters(id,rank,favourites,name_full) VALUES
+      (1,1,0,'Anime Appearance'), (2,2,0,'Saber'), (3,3,0,'Princess'),
+      (4,4,0,'Frieren'), (5,5,0,'Other');
+    INSERT INTO character_main_franchises VALUES(1,4),(2,2),(3,1),(4,3),(5,4);
+    INSERT INTO anime (id,title_english,fetched_at) VALUES (100,'Fate/Zero','now');
+    INSERT INTO franchise_anime (franchise_id,anime_id) VALUES (2,100);
+    INSERT INTO character_anime (character_id,anime_id) VALUES (1,100);
+  `);
+  f.grant("wish_upon_a_star");
+}
+
+test("Wish uses an exact main-franchise alias before a colliding display-name substring", (t) => {
+  const f = fixture(t);
+  wishFranchiseFixture(f);
+  f.db
+    .exec(`INSERT INTO franchise_aliases (franchise_id,alias,normalized_alias,source)
+    VALUES (2,'Fate','fate','manual')`);
+  const used = executeItemUse(f.db, "1", "101", "wish", ["fate"]);
+  assert.equal(used.success, true);
+  assert.equal(used.franchise.id, 2);
+  assert.equal(used.character.name_full, "Saber");
+  assert.deepEqual(getInventory(f.db, "1", "101"), []);
+});
+
+test("Wish offers matching main franchises and applies only the confirmed choice once", async (t) => {
+  const f = fixture(t);
+  wishFranchiseFixture(f);
+  await useCommand({
+    message: f.message,
+    args: ["use", "wish", "fate"],
+    yoshiko: { catalogDb: f.db },
+  });
+  const message = f.sent[0];
+  assert.deepEqual(
+    menus(message)[0]?.options.map((option) => option.value),
+    ["2", "1"],
+  );
+  const select = control(message, "franchise");
+  const notOffered = f.click(select, message, "101", ["4"]);
+  await onItemActionInteraction(f.db, notOffered);
+  assert.equal(notOffered.replies.length, 1);
+  const foreign = f.click(select, message, "202", ["2"]);
+  await onItemActionInteraction(f.db, foreign);
+  assert.equal(foreign.replies.length, 1);
+  await onItemActionInteraction(f.db, f.click(select, message, "101", ["2"]));
+  const confirm = control(message, "confirm");
+  const actionId = confirm.split(":")[1];
+  const pending = getItemAction(f.db, actionId);
+  assert.deepEqual(
+    adaptCharacterSnapshot("item_actions", "selections_json", pending)
+      .references,
+    [],
+  );
+  assert.equal(getInventory(f.db, "1", "101")[0].charges, 1);
+  await onItemActionInteraction(f.db, f.click(confirm, message));
+  await onItemActionInteraction(f.db, f.click(confirm, message));
+  const result = getItemAction(f.db, actionId);
+  assert.equal(result.result.character.name, "Saber");
+  const snapshot = adaptCharacterSnapshot(
+    "item_actions",
+    "result_json",
+    result,
+  );
+  assert.deepEqual(
+    snapshot.references.map(({ id }) => id),
+    [2],
+  );
+  assert.deepEqual(getInventory(f.db, "1", "101"), []);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM marriages").get().n, 1);
+});
+
+for (const terminal of ["canceled", "expired", "reassigned"]) {
+  test(`Wish holds the charge for a single fuzzy suggestion and releases it when ${terminal}`, async (t) => {
+    const f = fixture(t);
+    wishFranchiseFixture(f);
+    await useCommand({
+      message: f.message,
+      args: ["use", "wish", "Friren"],
+      yoshiko: { catalogDb: f.db },
+    });
+    const message = f.sent[0];
+    assert.deepEqual(
+      menus(message)[0]?.options.map((option) => option.label),
+      ["Frieren"],
+    );
+    const select = control(message, "franchise");
+    const actionId = select.split(":")[1];
+    await onItemActionInteraction(f.db, f.click(select, message, "101", ["3"]));
+    if (terminal === "canceled") {
+      await onItemActionInteraction(
+        f.db,
+        f.click(control(message, "cancel"), message),
+      );
+    } else if (terminal === "expired") {
+      f.db
+        .prepare("UPDATE item_actions SET expires_at=1 WHERE id=?")
+        .run(actionId);
+      const runtime = await recoverItemActionRuntime(f.db, f.client);
+      t.after(runtime.stop);
+    } else {
+      f.db.exec(
+        "UPDATE character_main_franchises SET franchise_id=4 WHERE franchise_id=3",
+      );
+      await onItemActionInteraction(
+        f.db,
+        f.click(control(message, "confirm"), message),
+      );
+    }
+    const action = getItemAction(f.db, actionId);
+    assert.equal(action.state, terminal === "expired" ? "expired" : "canceled");
+    assert.equal(getInventory(f.db, "1", "101")[0].charges, 1);
+    assert.equal(
+      f.db.prepare("SELECT COUNT(*) AS n FROM item_use_reservations").get().n,
+      0,
+    );
+    assert.equal(
+      f.db.prepare("SELECT COUNT(*) AS n FROM marriages").get().n,
+      0,
+    );
+  });
+}
+
 function searchClick(f, action, message, id = "777") {
   const interaction = f.click(`item:${action.id}:search`, message);
   interaction.id = id;
