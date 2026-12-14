@@ -8,7 +8,11 @@ import {
   run as invCommand,
 } from "../commands/inv.js";
 import { executeItemUse } from "../commands/use.js";
-import { addItemToInventory, getInventory } from "../lib/itemStorage.js";
+import {
+  addActiveBuff,
+  addItemToInventory,
+  getInventory,
+} from "../lib/itemStorage.js";
 import { getConfigView, saveConfigSection } from "../lib/gameConfig.js";
 
 test("renderInventoryEmbed displays slots, items, active buffs, and footer helper", () => {
@@ -35,6 +39,42 @@ test("renderInventoryEmbed displays slots, items, active buffs, and footer helpe
 
   const components = renderInventoryComponents(db, guildId, userId);
   assert.ok(components.length > 0);
+});
+
+test("inventory hides the armed Switch while listing unused copies and other buffs", (t) => {
+  const db = openCatalog(":memory:");
+  t.after(() => db.close());
+  const now = Date.now();
+  addItemToInventory(db, "1001", "3001", "dead_mans_switch", 1, { now });
+  addActiveBuff(db, "1001", "3001", "dead_mans_switch", null, now + 60_000, 1);
+  for (const isSelf of [true, false]) {
+    const render = () =>
+      renderInventoryEmbed(db, "1001", "3001", "TestUser", now, isSelf).data
+        .fields;
+    assert.ok(render().some(({ name }) => name.includes("Dead Man's Switch")));
+    assert.equal(
+      render().some(
+        ({ name, value }) =>
+          name.includes("Active Buffs") && value.includes("Dead Man"),
+      ),
+      false,
+    );
+  }
+  assert.equal(
+    renderInventoryEmbed(db, "1001", "3001", "TestUser", now).data.fields
+      .length,
+    1,
+  );
+  addActiveBuff(db, "1001", "3001", "four_leaf_clover", null, null, 2);
+  const buffs = renderInventoryEmbed(
+    db,
+    "1001",
+    "3001",
+    "TestUser",
+    now,
+  ).data.fields.find(({ name }) => name.includes("Active Buffs"));
+  assert.match(buffs.value, /Four-Leaf Clover/);
+  assert.doesNotMatch(buffs.value, /Dead Man/);
 });
 
 test("inventory renderers share a controlled clock for lifetime, slots, help and buttons", (t) => {

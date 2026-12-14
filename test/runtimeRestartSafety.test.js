@@ -42,8 +42,9 @@ function fixture(t) {
   ).run(ID);
   const timers = new Map();
   let sequence = 0;
+  let time = NOW;
   const clock = {
-    now: () => NOW,
+    now: () => time,
     setTimer(fn, delay) {
       const id = ++sequence;
       timers.set(id, { fn, delay });
@@ -116,6 +117,9 @@ function fixture(t) {
       return db;
     },
     clock,
+    advanceTo(now) {
+      time = now;
+    },
     channel,
     client,
     sent,
@@ -185,19 +189,24 @@ for (const source of [
   "siren-pending",
   "siren-open",
 ]) {
-  test(`${source}: crash before passive whistle seals once, charges once and preserves exact marriage`, async (t) => {
+  test(`${source}: restart catches up the missed Whistle deadline once and preserves the marriage`, async (t) => {
     const f = fixture(t),
       marriage = marry(f);
     addItemToInventory(f.db, "1", "202", "golden_whistle", 3);
     if (source.startsWith("siren")) siren(f);
     else reserve(f);
     if (source.endsWith("-open")) {
-      // Crash boundary is publication committed, passive effect not yet called.
+      // Crash boundary is publication committed, before the protected deadline.
       const card = await f.channel.send({ content: "original escape card" });
       assert.equal(publishRoll(f.db, roll(f).id, card.id, NOW), true);
     }
     const snapshot = roll(f).character_snapshot_json,
       rules = roll(f).rules_json;
+    f.reopen();
+    await recover(f);
+    assert.equal(roll(f).state, "open");
+    assert.equal(whistles(f)[0].charges, 3);
+    f.advanceTo(roll(f).protected_until + 1);
     f.reopen();
     await recover(f);
     assert.equal(roll(f).escape_outcome, "reclaimed");
@@ -208,7 +217,14 @@ for (const source of [
       0,
     );
     assert.equal(roll(f).character_snapshot_json, snapshot);
-    assert.equal(roll(f).rules_json, rules);
+    const { goldenWhistle, ...settledRules } = JSON.parse(roll(f).rules_json);
+    const {
+      goldenWhistle: beforeWhistle,
+      goldenWhistleNotice,
+      ...originalRules
+    } = JSON.parse(rules);
+    assert.equal(goldenWhistle, "checked");
+    assert.deepEqual(settledRules, originalRules);
     if (source.startsWith("siren"))
       assert.deepEqual(getInventory(f.db, "1", "101"), []);
     else
@@ -242,6 +258,78 @@ for (const source of [
   });
 }
 
+for (const source of ["ordinary", "siren"]) {
+  for (const outcome of ["manual", "public race", "late item", "expired"]) {
+    test(`${source}: Whistle deadline handles ${outcome}`, async (t) => {
+      const f = fixture(t);
+      const marriage = marry(f);
+      if (source === "siren") siren(f);
+      else reserve(f);
+      if (outcome !== "late item")
+        addItemToInventory(f.db, "1", "202", "golden_whistle", 3);
+      const card = await f.channel.send({ content: "escape" });
+      assert.equal(publishRoll(f.db, roll(f).id, card.id, NOW), true);
+      const { protected_until: deadline, expires_at: expiry } = roll(f);
+      const claim = (userId, now) =>
+        claimRoll(f.db, {
+          guildId: "1",
+          channelId: "10",
+          messageId: card.id,
+          userId,
+          now,
+        });
+      if (outcome === "manual") {
+        assert.equal(claim("202", deadline - 1).status, "reclaimed");
+        f.advanceTo(deadline);
+      } else if (outcome === "public race") {
+        assert.equal(claim("303", deadline - 1).status, "protected");
+        assert.equal(claim("303", deadline).status, "closed");
+        assert.equal(roll(f).escape_outcome, "reclaimed");
+        f.advanceTo(deadline);
+      } else if (outcome === "late item") {
+        f.advanceTo(deadline + 1);
+        addItemToInventory(f.db, "1", "202", "golden_whistle", 3);
+      } else {
+        f.advanceTo(expiry);
+      }
+      f.reopen();
+      await recover(f);
+      assert.equal(whistles(f)[0].charges, outcome === "public race" ? 2 : 3);
+      assert.deepEqual(f.db.prepare("SELECT * FROM marriages").get(), marriage);
+      if (outcome === "late item") {
+        assert.equal(roll(f).state, "open");
+        assert.equal(claim("303", deadline + 2).status, "married");
+      } else {
+        assert.equal(
+          roll(f).escape_outcome,
+          outcome === "expired" ? "expired" : "reclaimed",
+        );
+      }
+    });
+  }
+}
+
+test("previously published escapes retain the immediate recovery Whistle", async (t) => {
+  const f = fixture(t);
+  marry(f);
+  reserve(f);
+  addItemToInventory(f.db, "1", "202", "golden_whistle", 3);
+  const card = await f.channel.send({ content: "escape" });
+  publishRoll(f.db, roll(f).id, card.id, NOW);
+  f.db
+    .prepare(
+      `
+    UPDATE character_rolls
+    SET rules_json=json_remove(rules_json, '$.goldenWhistle', '$.goldenWhistleNotice')
+  `,
+    )
+    .run();
+  f.reopen();
+  await recover(f);
+  assert.equal(roll(f).escape_outcome, "reclaimed");
+  assert.equal(whistles(f)[0].charges, 2);
+});
+
 test("whistle charge failure rolls reclaim back; recovered open retry commits both once", async (t) => {
   const f = fixture(t),
     marriage = marry(f);
@@ -249,6 +337,7 @@ test("whistle charge failure rolls reclaim back; recovered open retry commits bo
   addItemToInventory(f.db, "1", "202", "golden_whistle", 3);
   const card = await f.channel.send({ content: "escape" });
   publishRoll(f.db, roll(f).id, card.id, NOW);
+  f.advanceTo(roll(f).protected_until);
   f.reopen();
   f.db
     .exec(`CREATE TRIGGER reject_whistle BEFORE UPDATE OF charges ON user_inventory

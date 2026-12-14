@@ -311,7 +311,7 @@ export async function deliverReservedRoll(db, client, options) {
       }
       // Own appearances have no claim/escape setup to finish before reward I/O.
       // Other rolls keep their existing recovery path so reward transport cannot
-      // delay seeding claim reactions or applying the owner's Golden Whistle.
+      // delay seeding claim reactions or starting the escape countdown.
       if (delivery.windows.ownAppearance)
         await publishVaultRewards(db, client, rewards, { now });
     }

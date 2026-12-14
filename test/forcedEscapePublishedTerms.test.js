@@ -153,9 +153,15 @@ test("init12 manual generated Siren terms survive offline raw reopen, catalog ed
   assert.equal(result.status, "started");
   assert.deepEqual(result.character, snapshot);
   assertOld(attempt.sent[0]);
-  assert.equal(
-    db.prepare("SELECT rules_json FROM character_rolls").get().rules_json,
-    windows,
+  assert.deepEqual(
+    JSON.parse(
+      db.prepare("SELECT rules_json FROM character_rolls").get().rules_json,
+    ),
+    {
+      ...JSON.parse(windows),
+      goldenWhistle: "pending",
+      goldenWhistleNotice: null,
+    },
   );
   await attempt.timers[0]();
   assertOld(attempt.edits[0]);

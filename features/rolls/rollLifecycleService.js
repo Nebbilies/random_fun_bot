@@ -32,7 +32,13 @@ import {
   getMarriage,
   marryCharacter,
 } from "../../lib/characterMarriage.js";
-import { getActiveBuffs, consumeBuffRoll } from "../../lib/itemStorage.js";
+import {
+  getActiveBuffs,
+  consumeBuffRoll,
+  getUsableInventory,
+} from "../../lib/itemStorage.js";
+import { spendAffectionItemChargeInTransaction } from "../../lib/affectionItemUse.js";
+import { flushAffectionRewardsInTransaction } from "../../lib/affectionRewards.js";
 import { characterSnapshotFromState } from "../../lib/characterSnapshot.js";
 import {
   getMysterySession,
@@ -71,6 +77,7 @@ import {
   initializeDoubleDateClaims,
   insertClaimNotice,
   readOrdinaryRoller,
+  writeEscapeWhistleState,
 } from "./rollLifecycleRepository.js";
 
 const REPORT_LIFETIME = 3_600_000;
@@ -122,6 +129,8 @@ export function publishRoll(
           ? windows.escapeProtectionMs + windows.escapeClaimMs
           : windows.claimMs),
     );
+    if (published && roll.escapeMarriageId)
+      writeEscapeWhistleState(db, rollId, "pending");
     if (published && capturedAffection)
       completeAppearanceInTransaction(db, {
         sourceKey: capturedAffection.sourceKey,
@@ -200,6 +209,130 @@ function closeEscape(db, roll, outcome, now, winnerId = null) {
   closeEscapeRoll(db, roll.id, outcome, now, winnerId);
 }
 
+function reclaimEscapeInTransaction(db, roll, now, random = Math.random) {
+  const { guildId, channelId, escapeOwnerId: userId } = roll;
+  const captured = hasAffection(db)
+    ? loadValidatedRollAffection(db, roll.id)
+    : null;
+  if (
+    captured?.terms.soulmateReclaimVersion === 1 &&
+    (captured.context.state !== "completed" ||
+      captured.request.user_id === userId ||
+      captured.outcome.ownAppearance !== false)
+  ) {
+    throw new Error("Invalid completed roller reclaim origin");
+  }
+  closeEscape(db, roll, "reclaimed", now, userId);
+  scoreWeekly(db, {
+    guildId,
+    userId,
+    theme: "reclaims",
+    key: `escape:${roll.id}`,
+    now,
+  });
+  closeCharacterRolls(db, guildId, roll.characterId);
+  const affection = hasAffection(db)
+    ? earnReclaimInTransaction(db, {
+        sourceKey: `reclaim:${guildId}:${roll.commandMessageId ?? roll.id}`,
+        guildId,
+        channelId,
+        userId,
+        characterId: roll.characterId,
+        now,
+        random,
+        rewardRoster: getResolvedItemDefinitions(db, guildId),
+      })
+    : null;
+  if (affection && captured?.terms.soulmateReclaimVersion === 1)
+    affection.awards.push(
+      ...earnRollerReclaimInTransaction(db, {
+        sourceKey: `reclaim:${guildId}:${roll.commandMessageId}`,
+        guildId,
+        channelId,
+        userId: captured.request.user_id,
+        now,
+        random,
+        rewardRoster: getResolvedItemDefinitions(db, guildId),
+      }).awards,
+    );
+  return {
+    status: "reclaimed",
+    characterName: roll.characterName,
+    characterId: roll.characterId,
+    affection,
+  };
+}
+
+export function flushReclaimRewardsInTransaction(
+  db,
+  { guildId, ownerId, affection, now },
+) {
+  const recipients = new Set([
+    ownerId,
+    ...(affection?.awards ?? []).map((award) => award.userId),
+  ]);
+  return [...recipients].flatMap((userId) =>
+    flushAffectionRewardsInTransaction(db, { guildId, userId, now }),
+  );
+}
+
+function applyWhistleInTransaction(db, roll, now, latestAcquisition) {
+  const { guildId, escapeOwnerId: ownerId } = roll;
+  if (isCharacterReserved(db, guildId, roll.characterId)) return null;
+  const whistle = getUsableInventory(db, guildId, ownerId, now).find(
+    (item) =>
+      item.item_id === "golden_whistle" &&
+      Date.parse(item.acquired_at) <= latestAcquisition,
+  );
+  if (!whistle) return null;
+  const chance = hasAffection(db)
+    ? getAffectionBenefits(db, guildId, ownerId).perks.item_conservation
+    : 0;
+  const result = reclaimEscapeInTransaction(db, roll, now);
+  const paid = spendAffectionItemChargeInTransaction(db, {
+    sourceKey: `whistle:${guildId}:${roll.commandMessageId ?? roll.id}`,
+    guildId,
+    userId: ownerId,
+    inventoryId: whistle.id,
+    chance,
+    now,
+  });
+  const rewards = flushReclaimRewardsInTransaction(db, {
+    guildId,
+    ownerId,
+    affection: result.affection,
+    now,
+  });
+  return {
+    left: paid.remainingCharges,
+    conserved: paid.conserved,
+    rewards: rewards.map(({ vaultId, channelId }) => ({ vaultId, channelId })),
+  };
+}
+
+// Previously published escapes retain the original recovery-time Whistle check.
+export function recoverLegacyEscapeWhistle(
+  db,
+  guildId,
+  channelId,
+  messageId,
+  now,
+) {
+  return transaction(db, () => {
+    const roll = getRoll(db, guildId, channelId, messageId);
+    if (
+      !roll?.escapeOwnerId ||
+      roll.state !== "open" ||
+      JSON.parse(roll.rulesJson)?.goldenWhistle !== undefined
+    )
+      return;
+    settleEscape(db, roll, now);
+    if (getRoll(db, guildId, channelId, messageId).state !== "open") return;
+    const notice = applyWhistleInTransaction(db, roll, now, Infinity);
+    if (notice) writeEscapeWhistleState(db, roll.id, "checked", notice);
+  });
+}
+
 function settleEscape(db, roll, now) {
   if (!roll?.escapeMarriageId || roll.state !== "open") return;
   if (
@@ -209,6 +342,17 @@ function settleEscape(db, roll, now) {
     closeEscape(db, roll, "canceled", now);
   } else if (now >= roll.expiresAt) {
     closeEscape(db, roll, "expired", now);
+  } else if (
+    now >= roll.protectedUntil &&
+    JSON.parse(roll.rulesJson)?.goldenWhistle === "pending"
+  ) {
+    const notice = applyWhistleInTransaction(
+      db,
+      roll,
+      now,
+      roll.protectedUntil,
+    );
+    writeEscapeWhistleState(db, roll.id, "checked", notice);
   }
 }
 
@@ -267,56 +411,7 @@ export function claimRollInTransaction(
         return { status: now >= roll.expiresAt ? "expired" : "closed" };
       }
       if (userId === roll.escapeOwnerId) {
-        const captured = hasAffection(db)
-          ? loadValidatedRollAffection(db, roll.id)
-          : null;
-        if (
-          captured?.terms.soulmateReclaimVersion === 1 &&
-          (captured.context.state !== "completed" ||
-            captured.request.user_id === userId ||
-            captured.outcome.ownAppearance !== false)
-        ) {
-          throw new Error("Invalid completed roller reclaim origin");
-        }
-        closeEscape(db, roll, "reclaimed", now, userId);
-        scoreWeekly(db, {
-          guildId,
-          userId,
-          theme: "reclaims",
-          key: `escape:${roll.id}`,
-          now,
-        });
-        closeCharacterRolls(db, guildId, roll.characterId);
-        const affection = hasAffection(db)
-          ? earnReclaimInTransaction(db, {
-              sourceKey: `reclaim:${guildId}:${roll.commandMessageId ?? roll.id}`,
-              guildId,
-              channelId,
-              userId,
-              characterId: roll.characterId,
-              now,
-              random,
-              rewardRoster: getResolvedItemDefinitions(db, guildId),
-            })
-          : null;
-        if (affection && captured?.terms.soulmateReclaimVersion === 1)
-          affection.awards.push(
-            ...earnRollerReclaimInTransaction(db, {
-              sourceKey: `reclaim:${guildId}:${roll.commandMessageId}`,
-              guildId,
-              channelId,
-              userId: captured.request.user_id,
-              now,
-              random,
-              rewardRoster: getResolvedItemDefinitions(db, guildId),
-            }).awards,
-          );
-        return {
-          status: "reclaimed",
-          characterName: roll.characterName,
-          characterId: roll.characterId,
-          affection,
-        };
+        return reclaimEscapeInTransaction(db, roll, now, random);
       }
       if (now < roll.protectedUntil) return { status: "protected" };
     }
