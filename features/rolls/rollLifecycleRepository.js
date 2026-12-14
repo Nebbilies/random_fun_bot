@@ -103,6 +103,28 @@ export function readRoll(db, guildId, channelId, messageId) {
   );
 }
 
+/** @param {any} db @param {number} rollId @param {"pending" | "checked"} state
+ * @param {{left: number, conserved: boolean, rewards: {vaultId: string, channelId: string}[]} | null} [notice]
+ */
+export function writeEscapeWhistleState(db, rollId, state, notice = null) {
+  db.prepare(
+    `UPDATE character_rolls
+    SET rules_json=json_set(COALESCE(rules_json, '{}'),
+      '$.goldenWhistle', ?, '$.goldenWhistleNotice', json(?)) WHERE id=?`,
+  ).run(state, JSON.stringify(notice), rollId);
+}
+
+export function takeEscapeWhistleNotice(db, rollId) {
+  return (
+    db
+      .prepare(
+        `UPDATE character_rolls SET rules_json=json_remove(rules_json,'$.goldenWhistleNotice')
+    WHERE id=? AND json_type(rules_json,'$.goldenWhistleNotice')='object'`,
+      )
+      .run(rollId).changes === 1
+  );
+}
+
 export function closeEscapeRoll(db, rollId, outcome, now, winnerId) {
   db.prepare(
     `UPDATE character_rolls SET state = 'closed', escape_outcome = ?,

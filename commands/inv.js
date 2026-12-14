@@ -32,7 +32,9 @@ export function renderInventoryEmbed(
 ) {
   const inv = getInventory(db, guildId, userId, now);
   const capacity = getInventoryCapacity(db, guildId, userId);
-  const buffs = getActiveBuffs(db, guildId, userId, now);
+  const buffs = getActiveBuffs(db, guildId, userId, now).filter(
+    (buff) => buff.buff_id !== "dead_mans_switch",
+  );
 
   const embed = new EmbedBuilder()
     .setColor(0x5865f2)
@@ -170,7 +172,7 @@ export function getItemHelpBullet(def) {
     case "love_letter":
       return `• **${tier.emoji} Love Letter**: Click the button on \`!inv\` or type \`!use letter\` to reset your 3-hour claim cooldown immediately.`;
     case "golden_whistle":
-      return `• **${tier.emoji} Golden Whistle**: Passive item. Automatically reclaims your married character if they attempt an escape.`;
+      return `• **${tier.emoji} Golden Whistle**: Passive item. Automatically reclaims your character when the owner-only reclaim window ends if you have not reclaimed them.`;
     case "sirens_call":
       return `• **${tier.emoji} Siren's Call**: Type \`!use siren @user\` to lure a married character owned by target user into attempting an escape.`;
     case "rolling_fever":

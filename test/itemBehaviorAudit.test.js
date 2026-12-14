@@ -409,31 +409,42 @@ test("Engagement Ring halves the next claim cooldown and is consumed", (t) => {
   );
 });
 
-test("Golden Whistle seals an escape attempt and keeps the marriage", async (t) => {
+test("Golden Whistle waits until the owner-only window ends and keeps the marriage", async (t) => {
   const db = fixture(t);
   const original = marryCharacter(db, "1", 1, "101");
   assert.equal(original.status, "married");
-  const whistle = grant(db, "golden_whistle");
+  const { item: whistle } = addItemToInventory(
+    db,
+    "1",
+    "101",
+    "golden_whistle",
+    3,
+    { now: start },
+  );
   const x = chatFixture(db);
 
-  await runRoll(
-    { message: x.message, yoshiko: x.yoshiko },
-    "w",
-    () => 0,
-    clock(),
-  );
+  let now = start;
+  let tick;
+  await runRoll({ message: x.message, yoshiko: x.yoshiko }, "w", () => 0, {
+    ...clock(),
+    now: () => now,
+    setTimer(fn) {
+      tick = fn;
+    },
+  });
 
   const roll = getRoll(db, "1", "10", "500");
   assert.ok(roll, "an escape card must be registered for the roll message");
-  assert.equal(
-    roll.escapeOutcome,
-    "reclaimed",
-    "the whistle must reclaim the character immediately",
-  );
+  assert.equal(roll.escapeOutcome, null);
+  assert.equal(getInventory(db, "1", "101", now)[0].charges, whistle.charges);
+  now = roll.protectedUntil;
+  await tick();
+  assert.equal(getRoll(db, "1", "10", "500").escapeOutcome, "reclaimed");
   assert.equal(getMarriage(db, "1", 1).ownerId, "101");
   assert.equal(
-    getInventory(db, "1", "101").find((row) => row.item_id === "golden_whistle")
-      ?.charges,
+    getInventory(db, "1", "101", now).find(
+      (row) => row.item_id === "golden_whistle",
+    )?.charges,
     whistle.charges - 1,
   );
   assert.ok(

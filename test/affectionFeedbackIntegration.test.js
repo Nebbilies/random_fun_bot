@@ -238,9 +238,29 @@ test("checkpoint-only reclaim is recorded and announced once", async (t) => {
   assert.equal(io.sent.length, count);
 });
 
+function reclaimDeadlineClock(db) {
+  let time = now + 1;
+  let tick;
+  return {
+    now: () => time,
+    setTimer(fn) {
+      tick = fn;
+      return 0;
+    },
+    clearTimer() {},
+    async reachDeadline() {
+      time = db
+        .prepare("SELECT protected_until FROM character_rolls")
+        .get().protected_until;
+      await tick();
+    },
+  };
+}
+
 test("automatic Whistle reclaim reports affection and publishes its milestone reward immediately", async (t) => {
   const db = fixture(t, { total: 95 }),
     io = transport();
+  const clock = reclaimDeadlineClock(db);
   addItemToInventory(db, "1", "101", "golden_whistle", 1, { now });
   const result = await startForcedEscape({
     db,
@@ -250,14 +270,13 @@ test("automatic Whistle reclaim reports affection and publishes its milestone re
     commandMessageId: "siren:test",
     ownerId: "101",
     characterId: own,
-    now: () => now + 1,
-    setTimer: () => 0,
-    clearTimer: () => {},
+    ...clock,
   });
-  assert.equal(result.status, "sealed");
+  assert.equal(result.status, "started");
+  await clock.reachDeadline();
   assert.equal(getAffectionTotal(db, "1", "101", own), 115);
   assert.match(json(io.sent), /Golden Whistle/);
-  assert.match(json(io.sent), /\+20/);
+  assert.match(json(io.messages.get("500").payload), /\+20/);
   assert.match(json(io.sent), /Affection reward/);
   assert.equal(
     db
@@ -405,6 +424,7 @@ test("manual reclaim immediately delivers milestone items to both owner and roll
 test("live Golden Whistle awards the roller, delivers both milestone items, and spends once", async (t) => {
   const db = fixture(t, { total: 95 }),
     io = transport();
+  const clock = reclaimDeadlineClock(db);
   db.prepare("INSERT INTO character_affection VALUES('1','202',?,95,?)").run(
     other,
     now,
@@ -427,11 +447,8 @@ test("live Golden Whistle awards the roller, delivers both milestone items, and 
       reply: (p) => io.channel.send(p),
     },
   };
-  await runRoll(ctx, "w", () => 0.99, {
-    now: () => now + 1,
-    setTimer: () => 0,
-    clearTimer: () => {},
-  });
+  await runRoll(ctx, "w", () => 0.99, clock);
+  await clock.reachDeadline();
   assert.equal(getAffectionTotal(db, "1", "101", own), 100);
   assert.equal(getAffectionTotal(db, "1", "202", other), 115);
   assert.deepEqual(
@@ -465,6 +482,7 @@ test("live Golden Whistle awards the roller, delivers both milestone items, and 
 test("Siren Whistle reclaim retains owner rewards and never grants instigator soulmate affection", async (t) => {
   const db = fixture(t, { total: 20 }),
     io = transport();
+  const clock = reclaimDeadlineClock(db);
   addItemToInventory(db, "1", "202", "golden_whistle", 1, { now });
   const result = await startForcedEscape({
     db,
@@ -474,11 +492,10 @@ test("Siren Whistle reclaim retains owner rewards and never grants instigator so
     commandMessageId: "siren:101:test",
     ownerId: "202",
     characterId: other,
-    now: () => now + 1,
-    setTimer: () => 0,
-    clearTimer: () => {},
+    ...clock,
   });
-  assert.equal(result.status, "sealed");
+  assert.equal(result.status, "started");
+  await clock.reachDeadline();
   assert.equal(getAffectionTotal(db, "1", "101", own), 20);
   assert.equal(getAffectionTotal(db, "1", "202", other), 20);
   assert.equal(
@@ -492,6 +509,7 @@ test("Siren Whistle reclaim retains owner rewards and never grants instigator so
 test("failed roller award rolls back Whistle reclaim, both awards, and the item charge", async (t) => {
   const db = fixture(t, { total: 200 }),
     io = transport();
+  const clock = reclaimDeadlineClock(db);
   addItemToInventory(db, "1", "202", "golden_whistle", 1, { now });
   t.mock.method(Math, "random", () => NaN);
   t.mock.method(console, "error", () => {});
@@ -512,11 +530,8 @@ test("failed roller award rolls back Whistle reclaim, both awards, and the item 
       reply: (p) => io.channel.send(p),
     },
   };
-  await runRoll(ctx, "w", () => 0.99, {
-    now: () => now + 1,
-    setTimer: () => 0,
-    clearTimer: () => {},
-  });
+  await runRoll(ctx, "w", () => 0.99, clock);
+  await clock.reachDeadline();
   assert.equal(getAffectionTotal(db, "1", "101", own), 200);
   assert.equal(getAffectionTotal(db, "1", "202", other), 0);
   assert.equal(

@@ -23,7 +23,8 @@ import {
 } from "../../lib/characterMarriage.js";
 import {
   claimRoll,
-  claimRollInTransaction,
+  flushReclaimRewardsInTransaction,
+  recoverLegacyEscapeWhistle,
   failRoll,
   getReportableRoll,
   getRoll,
@@ -32,6 +33,7 @@ import {
   refreshEscapeRoll,
 } from "./rollLifecycleService.js";
 import { loadRollCharacterSnapshot } from "./rollSnapshot.js";
+import { takeEscapeWhistleNotice } from "./rollLifecycleRepository.js";
 import { getRollStatus } from "./rollAllowanceService.js";
 import {
   cleanupRolls,
@@ -44,10 +46,7 @@ import {
   updateMysteryPrizeStatus,
 } from "../../lib/mysteryRuntime.js";
 import { startVaultRoll, publishVaultRewards } from "../../lib/vaultRuntime.js";
-import {
-  getUsableInventory,
-  isCharacterLocked,
-} from "../../lib/itemStorage.js";
+import { isCharacterLocked } from "../../lib/itemStorage.js";
 import { findWishMatchers } from "../../lib/characterWishlist.js";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -56,12 +55,7 @@ import { captureCharacterSnapshot } from "../../lib/characterSnapshot.js";
 import { transaction } from "../../lib/catalogDb.js";
 import { loadRollDelivery, deliverReservedRoll } from "./rollDelivery.js";
 
-import {
-  hasAffection,
-  getAffectionBenefits,
-} from "../../lib/characterAffection.js";
-import { spendAffectionItemChargeInTransaction } from "../../lib/affectionItemUse.js";
-import { flushAffectionRewardsInTransaction } from "../../lib/affectionRewards.js";
+import { hasAffection } from "../../lib/characterAffection.js";
 import {
   affectionFeedback,
   appendCardNotice,
@@ -85,11 +79,12 @@ function wishMark(userIds, ping = true) {
   return userIds.length ? { userIds, ping } : null;
 }
 
-/** @param {RollClock & {db: any, message: any, character: any, image: any, remaining: number,
+/** @param {RollClock & {db: any, message: any, channel?: any, character: any, image: any, remaining: number,
  *   guildId?: string, channelId?: string, wishUserIds?: string[]}} options */
 export function startEscapeUpdates({
   db,
   message,
+  channel = message.channel,
   character,
   image,
   remaining,
@@ -117,6 +112,7 @@ export function startEscapeUpdates({
   function refresh() {
     queued = queued
       .then(async () => {
+        if (db.isOpen === false) stop();
         if (stopped) return;
         const time = now();
         const roll = refreshEscapeRoll(
@@ -183,10 +179,18 @@ export function startEscapeUpdates({
             appendCardNotice(payload, "Weekly Event · Automatic reclaim");
           await message.edit(payload);
           acknowledgeWeeklyReclaim();
+          await publishWhistleNotice(
+            db,
+            channel,
+            roll,
+            rules?.goldenWhistleNotice,
+            now,
+          );
           if (terminal) stop();
         } catch (error) {
           if (Number(error.code) === 10008) {
             acknowledgeWeeklyReclaim();
+            takeEscapeWhistleNotice(db, roll.id);
             failRoll(db, roll.id); // Deleted card: end attempt, preserve marriage/costs.
             stop();
           } else throw error;
@@ -195,21 +199,23 @@ export function startEscapeUpdates({
       .catch((error) => console.error("Escape card update failed:", error));
     return queued;
   }
-  function schedule() {
+  function schedule(afterRefresh = false) {
+    if (stopped || db.isOpen === false) return;
     const roll = getRoll(db, guildId, channelId, message.id);
-    if (!roll || stopped) return;
+    if (!roll) return;
     const next =
       roll.state !== "open"
         ? now() + 5_000
-        : now() < roll.protectedUntil
+        : JSON.parse(roll.rulesJson)?.goldenWhistle === "pending" ||
+            now() < roll.protectedUntil
           ? roll.protectedUntil
           : roll.expiresAt;
     timer = setTimer(
       async () => {
         await refresh();
-        if (!stopped) schedule();
+        if (!stopped) schedule(true);
       },
-      Math.max(0, next - now()),
+      next <= now() && afterRefresh ? 5_000 : Math.max(0, next - now()),
     );
     timer?.unref?.();
   }
@@ -257,86 +263,13 @@ function prankCard(prank, remaining) {
   };
 }
 
-function flushReclaimRewardsInTransaction(
-  db,
-  { guildId, ownerId, affection, now },
-) {
-  const recipients = new Set([
-    ownerId,
-    ...(affection?.awards ?? []).map((a) => a.userId),
-  ]);
-  return [...recipients].flatMap((userId) =>
-    flushAffectionRewardsInTransaction(db, { guildId, userId, now }),
-  );
-}
-
-/** The Golden Whistle is passive: it seals an escape as soon as its card goes live. */
-async function sealWithWhistle({
-  db,
-  guildId,
-  channelId,
-  messageId,
-  channel,
-  ownerId,
-  character,
-  now = Date.now,
-}) {
-  const applied = transaction(db, () => {
-    const roll = getRoll(db, guildId, channelId, messageId);
-    if (!roll || roll.state !== "open" || roll.escapeOwnerId !== ownerId)
-      return null;
-    const triggeredAt = now();
-    const whistle = getUsableInventory(db, guildId, ownerId, triggeredAt).find(
-      (item) => item.item_id === "golden_whistle",
-    );
-    if (!whistle) return null;
-    const chance = hasAffection(db)
-      ? getAffectionBenefits(db, guildId, ownerId).perks.item_conservation
-      : 0;
-    const result = claimRollInTransaction(db, {
-      guildId,
-      channelId,
-      messageId,
-      userId: ownerId,
-      now: triggeredAt,
-    });
-    if (result.status !== "reclaimed") return null;
-    const paid = spendAffectionItemChargeInTransaction(db, {
-      sourceKey: `whistle:${guildId}:${roll.commandMessageId ?? roll.id}`,
-      guildId,
-      userId: ownerId,
-      inventoryId: whistle.id,
-      chance,
-      now: triggeredAt,
-    });
-    const rewards = hasAffection(db)
-      ? flushReclaimRewardsInTransaction(db, {
-          guildId,
-          ownerId,
-          affection: result.affection,
-          now: triggeredAt,
-        })
-      : [];
-    return {
-      left: paid.remainingCharges,
-      conserved: paid.conserved,
-      rewards,
-      rollId: roll.id,
-    };
-  });
-  if (!applied) return false;
-  const left = applied.left;
-  // Forced escapes may not have a live updater; keep the reclaim gain visible here too.
-  const feedback = escapeUpdates.get(db)?.has(messageId)
-    ? ""
-    : affectionFeedback(
-        getRollAffectionFeedback(db, applied.rollId),
-        character.id,
-        { showPlayer: true },
-      );
+async function publishWhistleNotice(db, channel, roll, notice, now) {
+  if (!channel || !notice || !takeEscapeWhistleNotice(db, roll.id)) return;
+  const { left, conserved, rewards } = notice;
+  const ownerId = roll.escapeOwnerId;
   await channel
     .send({
-      content: `🔔 <@${ownerId}>'s **Golden Whistle** blew! **${character.name_full}** was automatically prevented from escaping. (${left} charge${left === 1 ? "" : "s"} remaining)${applied.conserved ? "\nItem Conservation · no item charge spent" : ""}${feedback ? `\n${feedback}` : ""}`,
+      content: `🔔 <@${ownerId}>'s **Golden Whistle** blew! **${escapeMarkdown(roll.characterName)}** was automatically prevented from escaping. (${left} charge${left === 1 ? "" : "s"} remaining)${conserved ? "\nItem Conservation · no item charge spent" : ""}`,
       allowedMentions: { users: [ownerId], parse: [], repliedUser: false },
     })
     .catch((error) =>
@@ -353,15 +286,14 @@ async function sealWithWhistle({
         },
       },
     },
-    applied.rewards,
+    rewards,
     { now },
   );
-  return true;
 }
 
 const escapeRecoveries = new WeakMap();
 
-/** Rebind existing cards only; never send, reroll, spend items, or replay whistles.
+/** Rebind existing cards and settle missed escape deadlines.
  * Legacy/invalid snapshots cancel without consulting mutable catalog defaults.
  * Transient fetch errors retain the attempt and retry; Discord 10008 fails it.
  * @param {RollClock & {retryMs?: number}} [clock]
@@ -383,7 +315,9 @@ export async function recoverOpenEscapes(db, client, clock = {}) {
     .prepare(
       `SELECT id, guild_id, channel_id, message_id FROM ${currentSeasonRows(db, "character_rolls")}
     WHERE escape_marriage_id IS NOT NULL AND (state='open' OR (state='closed' AND escape_outcome='reclaimed'
-      AND CASE WHEN json_valid(rules_json) THEN json_extract(rules_json,'$.weeklyReclaimPending')=1 END))`,
+      AND CASE WHEN json_valid(rules_json) THEN
+        json_extract(rules_json,'$.weeklyReclaimPending')=1 OR
+        json_type(rules_json,'$.goldenWhistleNotice')='object' END))`,
     )
     .all()) {
     const key = row.id;
@@ -415,34 +349,32 @@ export async function recoverOpenEscapes(db, client, clock = {}) {
         active.delete(key);
         return "canceled";
       }
-      // Settle before I/O even when Discord is unavailable. Deadlines never move.
-      const roll = refreshEscapeRoll(
-        db,
-        row.guild_id,
-        row.channel_id,
-        row.message_id,
-        now(),
-      );
-      if (!roll) {
-        active.delete(key);
-        return "gone";
-      }
       try {
+        // Settle before I/O even when Discord is unavailable. Deadlines never move.
+        const roll = refreshEscapeRoll(
+          db,
+          row.guild_id,
+          row.channel_id,
+          row.message_id,
+          now(),
+        );
+        if (!roll) {
+          active.delete(key);
+          return "gone";
+        }
         const channel = await client.channels.fetch(row.channel_id);
         const message = await channel.messages.fetch(row.message_id);
-        await sealWithWhistle({
+        recoverLegacyEscapeWhistle(
           db,
-          guildId: row.guild_id,
-          channelId: row.channel_id,
-          messageId: row.message_id,
-          channel,
-          ownerId: roll.escapeOwnerId,
-          character,
-          now,
-        });
+          row.guild_id,
+          row.channel_id,
+          row.message_id,
+          now(),
+        );
         const updates = startEscapeUpdates({
           db,
           message,
+          channel,
           character,
           image: { url: character.image_url },
           remaining: 0,
@@ -461,10 +393,10 @@ export async function recoverOpenEscapes(db, client, clock = {}) {
         return roll.state === "open" ? "recovered" : "settled";
       } catch (error) {
         if (Number(error.code) === 10008) {
-          if (roll.state === "closed")
-            db.prepare(
-              "UPDATE character_rolls SET rules_json=json_remove(rules_json,'$.weeklyReclaimPending') WHERE id=?",
-            ).run(key);
+          db.prepare(
+            "UPDATE character_rolls SET rules_json=json_remove(rules_json,'$.weeklyReclaimPending') WHERE id=? AND state='closed'",
+          ).run(key);
+          takeEscapeWhistleNotice(db, key);
           failRoll(db, key);
           active.delete(key);
           return "missing";
@@ -666,22 +598,10 @@ async function deliverForcedEscape({
   if (!publishRoll(db, rollId, card.id, now())) return { status: "unknown" };
   const reclaimed =
     getRoll(db, guildId, channelId, card.id)?.escapeOutcome === "reclaimed";
-  if (
-    await sealWithWhistle({
-      db,
-      guildId,
-      channelId,
-      messageId: card.id,
-      channel,
-      ownerId,
-      character,
-      now,
-    })
-  )
-    return { status: "sealed", character };
   const updates = startEscapeUpdates({
     db,
     message: card,
+    channel,
     character,
     image: { url: character.image_url },
     remaining,
@@ -860,6 +780,7 @@ export async function runRoll(ctx, pool, random = Math.random, clock = {}) {
     updates = startEscapeUpdates({
       db,
       message: card,
+      channel: message.channel,
       character,
       image,
       remaining,
@@ -877,20 +798,6 @@ export async function runRoll(ctx, pool, random = Math.random, clock = {}) {
       await updates.refresh();
       return;
     }
-    const sealed = await sealWithWhistle({
-      db,
-      guildId: message.guildId,
-      channelId: message.channelId,
-      messageId: card.id,
-      channel: message.channel,
-      ownerId: reservation.escapeOwnerId,
-      character,
-      now,
-    }).catch((err) => {
-      console.error("Golden whistle check failed:", err);
-      return false;
-    });
-    if (sealed) await updates.refresh();
   } else if (
     getRoll(db, message.guildId, message.channelId, card.id)?.state !==
       "open" &&
